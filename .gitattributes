@@ -1,0 +1,4 @@
+
+# signed protocol data must stay byte-exact
+protocol/** -text
+*.sh text eol=lf
