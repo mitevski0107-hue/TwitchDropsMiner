@@ -46,7 +46,8 @@ struct Validate {
 }
 
 fn expiry(seconds: Option<u64>) -> Option<chrono::DateTime<chrono::Utc>> {
-    let seconds = i64::try_from(seconds?).ok()?;
+    // Twitch reports 0 for tokens that do not expire
+    let seconds = i64::try_from(seconds?).ok().filter(|s| *s > 0)?;
     Some(chrono::Utc::now() + chrono::Duration::seconds(seconds))
 }
 

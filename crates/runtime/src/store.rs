@@ -47,6 +47,14 @@ pub struct ClaimRecord {
     pub game: String,
 }
 
+/// What was learned about whether the account is linked to a game, by
+/// watching: progress seen means linked, none means probably not.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LinkRecord {
+    pub linked: bool,
+    pub at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Store {
     dir: PathBuf,
@@ -107,6 +115,24 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e.into()),
         }
+    }
+
+    pub fn load_links(&self) -> std::collections::HashMap<u64, LinkRecord> {
+        read_json(&self.dir.join("links.json"))
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    pub fn save_links(
+        &self,
+        links: &std::collections::HashMap<u64, LinkRecord>,
+    ) -> Result<(), RuntimeError> {
+        write_atomic(
+            &self.dir.join("links.json"),
+            &serde_json::to_vec(links)?,
+            false,
+        )
     }
 
     pub fn load_notify(&self) -> crate::notify::NotifyConfig {

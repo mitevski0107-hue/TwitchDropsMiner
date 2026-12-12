@@ -283,6 +283,26 @@ pub async fn run(
         let snap = handle.snapshot.borrow().clone();
         let _ = handle.commands.send(Command::Shutdown).await;
         let _ = tokio::time::timeout(Duration::from_secs(10), task).await;
+        r.line(
+            if snap.scan.campaigns > 0 {
+                Level::Ok
+            } else {
+                Level::Warn
+            },
+            format!(
+                "scan: {} live channel(s) in {} game(s); {} campaign(s) found",
+                snap.scan.channels, snap.scan.games, snap.scan.campaigns
+            ),
+        );
+        for c in snap.campaigns.iter().take(8) {
+            println!(
+                "       {} / {} ({} drop(s), {})",
+                c.game.name,
+                c.name,
+                c.drops.len(),
+                if c.linked { "linked?" } else { "not linked" }
+            );
+        }
         match &snap.watching {
             Some(w) => r.line(
                 if snap.stalled { Level::Warn } else { Level::Ok },

@@ -12,6 +12,14 @@ pub struct Game {
     pub slug: Option<String>,
 }
 
+impl Game {
+    /// "Special Events" and "IRL" campaigns can be earned on any channel that
+    /// has drops enabled, whatever it is playing.
+    pub fn is_special(&self) -> bool {
+        matches!(self.id, 509_663 | 509_672)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Benefit {
     pub id: String,
@@ -66,6 +74,10 @@ pub struct Campaign {
     pub ends_at: DateTime<Utc>,
     /// Is the account linked to the game, so drops are really earned.
     pub linked: bool,
+    /// `linked` is a fact (Twitch said so, or progress was seen) and not a
+    /// guess. Campaigns found through live channels start as a guess.
+    #[serde(default)]
+    pub link_verified: bool,
     pub link_url: Option<String>,
     /// Empty means any channel streaming the game with drops enabled.
     pub channels: Vec<AclChannel>,
@@ -89,7 +101,11 @@ impl Campaign {
                 }
             }
         }
-        self.linked |= from.linked;
+        // the inventory states the link status as a fact; a guess must yield to it
+        if from.link_verified {
+            self.linked = from.linked;
+            self.link_verified = true;
+        }
     }
 }
 

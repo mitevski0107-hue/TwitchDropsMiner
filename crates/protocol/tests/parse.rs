@@ -24,7 +24,7 @@ fn inventory_parses_progress_and_skips_unusable_campaigns() {
     let c = &inv.campaigns[0];
     assert_eq!(c.game.id, 1001);
     assert_eq!(c.game.slug.as_deref(), Some("game-one"));
-    assert!(c.linked);
+    assert!(c.linked && c.link_verified, "the inventory states it");
     assert_eq!(c.channels.len(), 1);
     assert_eq!(c.channels[0].id, 55);
     assert_eq!(c.drops[0].current_minutes, 30);
@@ -163,13 +163,59 @@ fn discovered_campaigns_inherit_link_state_or_assume_linked() {
     let mut found = parse::available_drops(&fixture(AVAILABLE)).unwrap_or_default();
     assert!(!found[0].linked, "the raw parse has no link info");
     // new game: assume linked
-    parse::infer_linked(&mut found, &[]);
-    assert!(found[0].linked);
+    let none = std::collections::HashMap::new();
+    parse::infer_linked(&mut found, &[], &none);
+    assert!(
+        found[0].linked && !found[0].link_verified,
+        "a guess, not a fact"
+    );
     // known game, not linked: stay not linked
     let inv = parse::inventory(&fixture(INVENTORY)).unwrap_or_default();
     let mut other_game = inv.campaigns[0].clone();
     other_game.game.id = found[0].game.id;
     other_game.linked = false;
-    parse::infer_linked(&mut found, &[other_game]);
-    assert!(!found[0].linked);
+    other_game.link_verified = true;
+    parse::infer_linked(&mut found, &[other_game], &none);
+    assert!(!found[0].linked && found[0].link_verified);
+    // earlier findings win over everything
+    let remembered = std::collections::HashMap::from([(found[0].game.id, true)]);
+    parse::infer_linked(&mut found, &[], &remembered);
+    assert!(found[0].linked && found[0].link_verified);
+}
+
+#[test]
+fn drop_streams_page_parses_and_skips_unusable_nodes() {
+    let body = json!({"data":{"streams":{"pageInfo":{"hasNextPage":true},"edges":[
+        {"cursor":"c1","node":{"id":"9","viewersCount":5,"title":"t",
+          "game":{"id":"1","displayName":"G","slug":"g"},"broadcaster":{"id":"7","login":"l","displayName":"L"}}},
+        {"cursor":"c2","node":{"id":"10","viewersCount":1,"game":null,"broadcaster":{"id":"8","login":"m"}}},
+        {"cursor":"c3","node":null}]}}});
+    let page = parse::drop_streams(&body).expect("page");
+    assert_eq!(page.streams.len(), 1);
+    assert_eq!(page.streams[0].login, "l");
+    assert!(page.streams[0].drops_enabled);
+    assert_eq!(
+        page.cursor.as_deref(),
+        Some("c3"),
+        "cursor is the last edge, used or not"
+    );
+    assert!(page.has_next);
+    let none = parse::drop_streams(&json!({"data":{"streams":null}})).expect("empty");
+    assert!(none.streams.is_empty() && !none.has_next);
+    assert!(parse::drop_streams(&json!({"errors":[{"message":"nope"}]})).is_err());
+}
+
+#[test]
+fn special_games_are_recognised() {
+    let special = tdm_protocol::models::Game {
+        id: 509_663,
+        name: "Special Events".into(),
+        slug: None,
+    };
+    let normal = tdm_protocol::models::Game {
+        id: 1,
+        name: "G".into(),
+        slug: None,
+    };
+    assert!(special.is_special() && !normal.is_special());
 }

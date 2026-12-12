@@ -21,11 +21,16 @@ use crate::login;
 use crate::net::Twitch;
 use crate::notify::{Notifier, NotifyConfig, NotifyStatus};
 use crate::pubsub::{Incoming, Options as PubSubOptions, PubSub};
-use crate::store::{ClaimRecord, Store};
+use crate::store::{ClaimRecord, LinkRecord, Store};
 use crate::watch::{Pulse, Watcher};
 
 const LOG_LINES: usize = 200;
 const MAX_SCAN_GAMES: usize = 12;
+const MAX_SCAN_PAGES: usize = 10;
+const BAD_CHANNEL_FOR: Duration = Duration::from_secs(30 * 60);
+const SKIP_CAMPAIGN_FOR: Duration = Duration::from_secs(6 * 3600);
+/// A game that showed no progress is tried again after this long.
+const UNLINKED_RETRY: chrono::Duration = chrono::Duration::hours(6);
 const CHANNELS_PER_GAME: usize = 3;
 const MAX_TOPICS: usize = 190;
 
@@ -44,6 +49,14 @@ pub struct Timing {
     pub idle_rescan: Duration,
     /// No new drop minute for this long means "stalled".
     pub stall_after: Duration,
+    /// A channel that shows no sign of earning this long after we start
+    /// watching it is dropped, and a campaign that fails on two channels is
+    /// skipped for hours (usually: the account is not linked to the game).
+    pub no_progress_after: Duration,
+    /// After progress is first seen in a game, Twitch's inventory is read
+    /// again this soon: it is the only place that states whether the account
+    /// is linked to the game.
+    pub link_check_after: Duration,
     /// Overrides Twitch's suggested login polling interval.
     pub login_poll: Option<Duration>,
 }
@@ -57,6 +70,8 @@ impl Default for Timing {
             idle_retry: Duration::from_secs(60),
             idle_rescan: Duration::from_secs(300),
             stall_after: Duration::from_secs(300),
+            no_progress_after: Duration::from_secs(240),
+            link_check_after: Duration::from_secs(45),
             login_poll: None,
         }
     }
@@ -97,6 +112,24 @@ pub struct LogLine {
     pub text: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SkippedCampaign {
+    /// `not_linked` (Twitch says so) or `no_progress` (two channels showed none).
+    pub reason: &'static str,
+    pub campaign: String,
+    pub game: String,
+    pub link_url: Option<String>,
+    pub minutes_left: u64,
+}
+
+/// What the last look at Twitch found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
+pub struct ScanInfo {
+    pub channels: usize,
+    pub games: usize,
+    pub campaigns: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct Snapshot {
     pub status: Status,
@@ -112,6 +145,10 @@ pub struct Snapshot {
     pub refreshed_at: Option<DateTime<Utc>>,
     pub notifications: NotifyStatus,
     pub paused: bool,
+    /// True while campaigns and channels are being looked up.
+    pub scanning: bool,
+    pub scan: ScanInfo,
+    pub skipped: Vec<SkippedCampaign>,
 }
 
 #[derive(Debug, Clone)]
@@ -166,6 +203,16 @@ pub struct Miner {
     telegram_base: Option<String>,
     stall_notified: bool,
     paused: bool,
+    scanning: bool,
+    scan: ScanInfo,
+    bad_channels: HashMap<u64, Instant>,
+    strikes: HashMap<String, u32>,
+    skipped: HashMap<String, (Instant, SkippedCampaign)>,
+    progress_seen: bool,
+    watch_started: Instant,
+    links: HashMap<u64, LinkRecord>,
+    /// Campaigns whose link status was already scheduled for checking.
+    link_checks: HashSet<String>,
 }
 
 async fn next_event(rx: &mut Option<mpsc::Receiver<Incoming>>) -> Option<Incoming> {
@@ -216,6 +263,15 @@ impl Miner {
             telegram_base: None,
             stall_notified: false,
             paused: false,
+            scanning: false,
+            scan: ScanInfo::default(),
+            bad_channels: HashMap::new(),
+            strikes: HashMap::new(),
+            skipped: HashMap::new(),
+            progress_seen: false,
+            watch_started: Instant::now(),
+            links: HashMap::new(),
+            link_checks: HashSet::new(),
         };
         (
             miner,
@@ -278,6 +334,7 @@ impl Miner {
 
     pub async fn run(mut self) {
         self.settings = self.store.load_settings();
+        self.links = self.store.load_links();
         let saved_notify = self.store.load_notify();
         self.set_notifications(saved_notify);
         match self.store.load_session() {
@@ -423,6 +480,12 @@ impl Miner {
     fn on_command(&mut self, cmd: Command) {
         match cmd {
             Command::Reload => {
+                // "I linked the game, try again": forget every "no progress" verdict
+                self.links.retain(|_, r| r.linked);
+                self.save_links();
+                self.skipped.clear();
+                self.bad_channels.clear();
+                self.strikes.clear();
                 self.refresh_due = Instant::now();
                 self.interrupt = true;
             }
@@ -532,6 +595,7 @@ impl Miner {
                 current_minutes,
                 ..
             } => {
+                self.saw_progress();
                 self.apply_minutes(&drop_id, current_minutes);
             }
             Event::DropClaim { drop_id, claim_id } => {
@@ -585,16 +649,25 @@ impl Miner {
 
     fn decide(&mut self) {
         let current = self.choice.as_ref().map(|c| c.channel_id);
+        let now = Instant::now();
+        self.bad_channels.retain(|_, until| *until > now);
+        self.skipped.retain(|_, (until, _)| *until > now);
         let next = if self.paused {
             None
         } else {
-            choose(
-                &self.campaigns,
-                &self.candidates,
-                &self.settings,
-                current,
-                Utc::now(),
-            )
+            let campaigns: Vec<Campaign> = self
+                .campaigns
+                .iter()
+                .filter(|c| !self.skipped.contains_key(&c.id))
+                .cloned()
+                .collect();
+            let candidates: Vec<Candidate> = self
+                .candidates
+                .iter()
+                .filter(|c| !self.bad_channels.contains_key(&c.stream.channel_id))
+                .cloned()
+                .collect();
+            choose(&campaigns, &candidates, &self.settings, current, Utc::now())
         };
         let same = match (&self.choice, &next) {
             (Some(a), Some(b)) => a.channel_id == b.channel_id,
@@ -620,6 +693,8 @@ impl Miner {
                 self.watcher = Some(Watcher::new(choice.login.clone()));
                 let now = self.secs();
                 self.stall.reset(now);
+                self.progress_seen = false;
+                self.watch_started = Instant::now();
             }
             None => {
                 if !self.paused {
@@ -638,6 +713,123 @@ impl Miner {
                 .retain(|c| c.stream.channel_id != choice.channel_id);
         }
         self.watcher = None;
+    }
+
+    /// Twitch showed a sign that this channel is earning.
+    fn saw_progress(&mut self) {
+        self.progress_seen = true;
+        let Some(choice) = self.choice.clone() else {
+            return;
+        };
+        self.strikes.remove(&choice.campaign_id);
+        let unverified = self
+            .campaigns
+            .iter()
+            .find(|c| c.id == choice.campaign_id)
+            .is_some_and(|c| !c.link_verified);
+        if unverified && self.link_checks.insert(choice.campaign_id) {
+            // Twitch's inventory now lists this campaign and says whether the
+            // account is linked to its game: read it soon.
+            let soon = Instant::now() + self.timing.link_check_after;
+            if soon < self.refresh_due {
+                self.refresh_due = soon;
+            }
+        }
+    }
+
+    /// Twitch's own statements about linking (inventory, campaign list) are
+    /// kept, so a game seen once is known the next time it shows up.
+    fn learn_links(&mut self) {
+        let mut changed = false;
+        for c in self.campaigns.iter().filter(|c| c.link_verified) {
+            let known = self.links.get(&c.game.id).map(|r| r.linked);
+            if known != Some(c.linked) {
+                self.links.insert(
+                    c.game.id,
+                    LinkRecord {
+                        linked: c.linked,
+                        at: Utc::now(),
+                    },
+                );
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_links();
+        }
+    }
+
+    fn save_links(&mut self) {
+        if let Err(e) = self.store.save_links(&self.links) {
+            self.log("warn", format!("could not save link findings: {e}"));
+        }
+    }
+
+    /// Findings that still count: "linked" for good, "not linked" for a while.
+    fn remembered_links(&self) -> HashMap<u64, bool> {
+        let now = Utc::now();
+        self.links
+            .iter()
+            .filter(|(_, r)| r.linked || now - r.at < UNLINKED_RETRY)
+            .map(|(id, r)| (*id, r.linked))
+            .collect()
+    }
+
+    /// Called after every watch step. A channel that never shows progress is
+    /// dropped; a campaign that fails on two channels is skipped for hours.
+    fn check_no_progress(&mut self) {
+        if self.progress_seen || self.watcher.is_none() {
+            return;
+        }
+        if self.watch_started.elapsed() < self.timing.no_progress_after {
+            return;
+        }
+        let Some(choice) = self.choice.take() else {
+            return;
+        };
+        self.watcher = None;
+        self.bad_channels
+            .insert(choice.channel_id, Instant::now() + BAD_CHANNEL_FOR);
+        let strikes = self.strikes.entry(choice.campaign_id.clone()).or_default();
+        *strikes += 1;
+        let campaign = self.campaigns.iter().find(|c| c.id == choice.campaign_id);
+        let (name, game, link) = campaign.map_or(("?".to_owned(), "?".to_owned(), None), |c| {
+            (c.name.clone(), c.game.name.clone(), c.link_url.clone())
+        });
+        if *strikes >= 2 {
+            self.strikes.remove(&choice.campaign_id);
+            self.skipped.insert(
+                choice.campaign_id.clone(),
+                (
+                    Instant::now() + SKIP_CAMPAIGN_FOR,
+                    SkippedCampaign {
+                        reason: "no_progress",
+                        campaign: name.clone(),
+                        game: game.clone(),
+                        link_url: link,
+                        minutes_left: 0,
+                    },
+                ),
+            );
+            self.log(
+                "warn",
+                format!(
+                    "Skipping \"{name}\" for a few hours: no progress on two channels. \
+                     Is your account linked to {game}?"
+                ),
+            );
+            self.notify(format!(
+                "No progress for \"{name}\" ({game}). Link your account to the game, then press Reload."
+            ));
+        } else {
+            self.log(
+                "warn",
+                format!(
+                    "No progress on {} after a few minutes; trying another channel",
+                    choice.login
+                ),
+            );
+        }
     }
 
     async fn claim_ready(&mut self) {
@@ -717,6 +909,7 @@ impl Miner {
         }
         self.wait(self.timing.progress_delay).await;
         self.poll_current_drop().await;
+        self.check_no_progress();
         let rest = self.timing.watch_interval.saturating_sub(started.elapsed());
         self.wait(rest).await;
     }
@@ -733,7 +926,11 @@ impl Miner {
             )
             .await;
         match response.and_then(|v| parse::current_drop(&v).map_err(RuntimeError::from)) {
-            Ok(Some(current)) => self.apply_minutes(&current.drop_id, current.minutes),
+            Ok(Some(current)) => {
+                // Twitch only reports a session when it counts our watching
+                self.saw_progress();
+                self.apply_minutes(&current.drop_id, current.minutes);
+            }
             Ok(None) => {}
             Err(RuntimeError::NotLoggedIn) => self.on_error("progress", RuntimeError::NotLoggedIn),
             Err(e) => self.log("warn", format!("progress query failed: {e}")),
@@ -744,10 +941,24 @@ impl Miner {
 
     async fn refresh(&mut self) {
         self.log("info", "Refreshing campaigns");
-        match self.fetch_state().await {
+        self.scanning = true;
+        self.publish();
+        let result = self.fetch_state().await;
+        self.scanning = false;
+        match result {
             Ok((campaigns, candidates)) => {
+                let games: HashSet<u64> = candidates
+                    .iter()
+                    .filter_map(|c| c.stream.game.as_ref().map(|g| g.id))
+                    .collect();
+                self.scan = ScanInfo {
+                    channels: candidates.len(),
+                    games: games.len(),
+                    campaigns: campaigns.len(),
+                };
                 self.campaigns = campaigns;
                 self.candidates = candidates;
+                self.learn_links();
                 self.refreshed_at = Some(Utc::now());
                 self.last_error = None;
                 self.refresh_due = Instant::now() + self.timing.refresh_interval;
@@ -791,6 +1002,12 @@ impl Miner {
                 Err(RuntimeError::NotLoggedIn) => return Err(RuntimeError::NotLoggedIn),
                 Err(e) => self.log("warn", format!("directory for {} failed: {e}", game.name)),
             }
+        }
+
+        if known.is_empty() {
+            // Twitch gave this login no campaign list: look at every live
+            // channel that has drops enabled and ask each game's channels.
+            streams.extend(self.scan_live_streams().await?);
         }
 
         let discovered = self.discover(&streams, &campaigns).await?;
@@ -892,6 +1109,30 @@ impl Miner {
         Ok(out)
     }
 
+    /// Pages through live channels that have drops enabled, any game.
+    async fn scan_live_streams(&mut self) -> Result<Vec<Stream>, RuntimeError> {
+        let config = self.twitch.config();
+        let mut out = Vec::new();
+        let mut after: Option<String> = None;
+        for _ in 0..MAX_SCAN_PAGES {
+            let body = config.raw_request("DropsStreams", json!({"after": after}))?;
+            let page = match self.twitch.gql(&body).await {
+                Ok(v) => parse::drop_streams(&v)?,
+                Err(RuntimeError::NotLoggedIn) => return Err(RuntimeError::NotLoggedIn),
+                Err(e) => {
+                    self.log("warn", format!("scan of live channels stopped: {e}"));
+                    break;
+                }
+            };
+            out.extend(page.streams);
+            if !page.has_next {
+                break;
+            }
+            after = page.cursor;
+        }
+        Ok(out)
+    }
+
     /// Asks a few live channels per game which campaigns they can earn.
     /// Finds campaigns Twitch's dashboard no longer lists (upstream #1174).
     async fn discover(
@@ -903,6 +1144,12 @@ impl Miner {
         let mut picked: Vec<&Stream> = Vec::new();
         for s in streams {
             let Some(game) = &s.game else { continue };
+            let wanted = !self.settings.is_excluded(&game.name)
+                && (self.settings.mode != tdm_engine::PriorityMode::PriorityOnly
+                    || self.settings.priority_index(&game.name).is_some());
+            if !wanted {
+                continue;
+            }
             let n = per_game.entry(game.id).or_default();
             if *n < CHANNELS_PER_GAME {
                 *n += 1;
@@ -910,6 +1157,7 @@ impl Miner {
             }
         }
         let known_ids: HashSet<&str> = known.iter().map(|c| c.id.as_str()).collect();
+        let remembered = self.remembered_links();
         let mut found: Vec<Campaign> = Vec::new();
         let config = self.twitch.config();
         for chunk in picked.chunks(20) {
@@ -935,7 +1183,7 @@ impl Miner {
             };
             for (stream, item) in chunk.iter().zip(items) {
                 let mut listed = parse::available_drops(item)?;
-                parse::infer_linked(&mut listed, known);
+                parse::infer_linked(&mut listed, known, &remembered);
                 for mut campaign in listed {
                     if known_ids.contains(campaign.id.as_str()) {
                         continue;
@@ -1026,6 +1274,37 @@ impl Miner {
 
     // ------------------------------------------------------------ snapshot
 
+    /// Everything currently left alone for lack of progress.
+    fn skipped_list(&self) -> Vec<SkippedCampaign> {
+        let now = Utc::now();
+        let mut out: Vec<SkippedCampaign> = self
+            .skipped
+            .values()
+            .map(|(until, info)| SkippedCampaign {
+                minutes_left: until.saturating_duration_since(Instant::now()).as_secs() / 60,
+                ..info.clone()
+            })
+            .collect();
+        for (game_id, record) in self.links.iter().filter(|(_, r)| !r.linked) {
+            let left = (UNLINKED_RETRY - (now - record.at)).num_minutes();
+            if left <= 0 {
+                continue;
+            }
+            if let Some(c) = self.campaigns.iter().find(|c| c.game.id == *game_id) {
+                out.push(SkippedCampaign {
+                    reason: "not_linked",
+                    campaign: c.name.clone(),
+                    game: c.game.name.clone(),
+                    link_url: c.link_url.clone(),
+                    minutes_left: u64::try_from(left).unwrap_or(0),
+                });
+            }
+        }
+        out.sort_by(|a, b| a.game.cmp(&b.game));
+        out.dedup_by(|a, b| a.game == b.game);
+        out
+    }
+
     fn watching(&self) -> Option<Watching> {
         let choice = self.choice.as_ref()?;
         let campaign = self.campaigns.iter().find(|c| c.id == choice.campaign_id)?;
@@ -1062,15 +1341,36 @@ impl Miner {
             )
         } else if self.paused {
             "Paused. Choose Resume in the tray menu or the dashboard to continue.".to_owned()
+        } else if self.scanning && self.campaigns.is_empty() {
+            "Looking for drop campaigns on live channels...".to_owned()
+        } else if self.campaigns.is_empty() && self.refreshed_at.is_some() {
+            format!(
+                "Looked at {} live channels in {} games with drops enabled and found no \
+                 campaign. Twitch may simply have none right now; the next look is in a few minutes.",
+                self.scan.channels, self.scan.games
+            )
         } else {
-            explain(
+            let mut text = explain(
                 &self.campaigns,
                 &self.candidates,
                 &self.settings,
                 self.choice.as_ref().map(|c| c.login.as_str()),
                 Utc::now(),
             )
-            .text()
+            .text();
+            if self.choice.is_none() && !self.skipped.is_empty() {
+                let names: Vec<&str> = self
+                    .skipped
+                    .values()
+                    .map(|(_, s)| s.campaign.as_str())
+                    .collect();
+                text.push_str(&format!(
+                    " Skipped for now because Twitch showed no progress: {}. \
+                     Link your account to the game at twitch.tv/drops/campaigns, then press Reload.",
+                    names.join(", ")
+                ));
+            }
+            text
         };
         let stalled = self.watcher.is_some()
             && matches!(self.stall.health(self.secs()), Health::Stalled { .. });
@@ -1097,6 +1397,9 @@ impl Miner {
             refreshed_at: self.refreshed_at,
             notifications: self.notify_config.status(),
             paused: self.paused,
+            scanning: self.scanning,
+            scan: self.scan,
+            skipped: self.skipped_list(),
         };
         self.snap_tx.send_replace(snapshot);
     }

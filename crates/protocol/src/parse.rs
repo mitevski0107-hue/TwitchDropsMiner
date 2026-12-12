@@ -209,7 +209,8 @@ impl RawCampaign {
             game,
             starts_at,
             ends_at: self.end_at,
-            linked: self.own.is_some_and(|s| s.is_account_connected),
+            linked: self.own.as_ref().is_some_and(|s| s.is_account_connected),
+            link_verified: self.own.is_some(),
             link_url: self.account_link_url,
             channels,
             drops,
@@ -529,11 +530,99 @@ pub fn slug_redirect(response: &Value) -> Result<Option<Game>, ProtocolError> {
 /// #1174: copy it from a known campaign of the same game, and assume linked
 /// when the game is new. Without this every discovered campaign would be
 /// skipped as "not linked".
-pub fn infer_linked(discovered: &mut [Campaign], known: &[Campaign]) {
+///
+/// `remembered` holds earlier findings by game id (true: progress was seen,
+/// false: none was); those win over guesses.
+pub fn infer_linked(
+    discovered: &mut [Campaign],
+    known: &[Campaign],
+    remembered: &HashMap<u64, bool>,
+) {
     for campaign in discovered {
-        campaign.linked = known
-            .iter()
-            .find(|k| k.game.id == campaign.game.id)
-            .is_none_or(|k| k.linked);
+        let game = campaign.game.id;
+        if let Some(fact) = remembered.get(&game) {
+            campaign.linked = *fact;
+            campaign.link_verified = *fact;
+        } else if let Some(k) = known.iter().find(|k| k.game.id == game && k.link_verified) {
+            campaign.linked = k.linked;
+            campaign.link_verified = true;
+        } else {
+            campaign.linked = true;
+            campaign.link_verified = false;
+        }
     }
+}
+
+/// One page of live drops-enabled streams.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StreamsPage {
+    pub streams: Vec<Stream>,
+    /// Cursor of the last edge, for the next page.
+    pub cursor: Option<String>,
+    pub has_next: bool,
+}
+
+/// Result of the `DropsStreams` raw query.
+pub fn drop_streams(response: &Value) -> Result<StreamsPage, ProtocolError> {
+    const CTX: &str = "DropsStreams";
+    if let Some(errors) = response.get("errors").filter(|e| !e.is_null()) {
+        return Err(ProtocolError::Api(errors.to_string()));
+    }
+    let streams = walk(response, CTX, &["data", "streams"])?;
+    if streams.is_null() {
+        return Ok(StreamsPage::default());
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Broadcaster {
+        #[serde(deserialize_with = "flex_u64")]
+        id: u64,
+        login: String,
+        display_name: Option<String>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Node {
+        id: Option<String>,
+        title: Option<String>,
+        #[serde(default, deserialize_with = "null_default")]
+        viewers_count: u64,
+        broadcaster: Option<Broadcaster>,
+        game: Option<RawGame>,
+    }
+    let edges = streams.get("edges").and_then(Value::as_array);
+    let mut page = StreamsPage {
+        has_next: streams
+            .pointer("/pageInfo/hasNextPage")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        ..StreamsPage::default()
+    };
+    for edge in edges.into_iter().flatten() {
+        page.cursor = edge
+            .get("cursor")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let Some(node) = edge.get("node").filter(|n| !n.is_null()) else {
+            continue;
+        };
+        let node: Node = serde_json::from_value(node.clone()).map_err(ProtocolError::json(CTX))?;
+        let (Some(b), Some(game)) = (node.broadcaster, node.game.and_then(RawGame::convert)) else {
+            continue;
+        };
+        page.streams.push(Stream {
+            channel_id: b.id,
+            login: b.login,
+            display_name: b.display_name,
+            broadcast_id: node.id,
+            viewers: node.viewers_count,
+            title: node.title,
+            game: Some(game),
+            drops_enabled: true,
+        });
+    }
+    if page.cursor.is_none() {
+        page.has_next = false;
+    }
+    Ok(page)
 }

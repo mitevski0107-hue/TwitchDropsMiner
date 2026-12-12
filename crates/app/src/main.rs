@@ -22,7 +22,7 @@ mod tray;
 mod util;
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -138,10 +138,15 @@ enum ConfigCmd {
 const DEFAULT_CONFIG_URL: &str =
     "https://raw.githubusercontent.com/mitevski0107-hue/TwitchDropsMiner/rust-rewrite/protocol";
 
+/// `--data-dir` wins; otherwise the folder of the exe (see `util::default_data_dir`).
 fn data_dir(cli: &Cli) -> PathBuf {
     cli.data_dir.clone().unwrap_or_else(|| {
-        directories::ProjectDirs::from("", "", "twitch-drops-miner")
-            .map_or_else(|| PathBuf::from("tdm-data"), |d| d.data_dir().to_path_buf())
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+        let per_user = directories::ProjectDirs::from("", "", "twitch-drops-miner")
+            .map(|d| d.data_dir().to_path_buf());
+        util::default_data_dir(exe_dir, per_user)
     })
 }
 

@@ -23,7 +23,10 @@ pub struct Choice {
 
 /// Can this live stream earn this campaign's drops?
 pub fn can_earn(campaign: &Campaign, stream: &Stream) -> bool {
-    if stream.game.as_ref().map(|g| g.id) != Some(campaign.game.id) {
+    // special-event campaigns are earned on any listed channel, whatever it plays
+    let right_game =
+        campaign.game.is_special() || stream.game.as_ref().map(|g| g.id) == Some(campaign.game.id);
+    if !right_game {
         return false;
     }
     if campaign.channels.is_empty() {
@@ -104,7 +107,14 @@ pub fn ranked<'a>(
             PriorityMode::PriorityOnly | PriorityMode::EndingSoonest => 0,
             PriorityMode::LowAvailabilityFirst => per_game.get(&c.game.id).copied().unwrap_or(0),
         };
-        (prio.unwrap_or(usize::MAX), tail, c.ends_at, c.id.clone())
+        (
+            prio.unwrap_or(usize::MAX),
+            // proven games first: no time is lost probing guesses while a sure thing waits
+            !c.link_verified,
+            tail,
+            c.ends_at,
+            c.id.clone(),
+        )
     });
     eligible
 }
@@ -206,6 +216,7 @@ pub(crate) mod testkit {
             starts_at: now() - Duration::days(2),
             ends_at: now() + Duration::days(days_left),
             linked: true,
+            link_verified: true,
             link_url: None,
             channels: vec![],
             drops,
@@ -334,6 +345,49 @@ mod tests {
             Some(77),
             "ACL channel wins and drops_enabled is irrelevant"
         );
+    }
+
+    #[test]
+    fn special_event_campaigns_are_earned_on_any_listed_channel() {
+        let special = game(509_663, "Special Events");
+        let chatting = game(509_658, "Just Chatting");
+        let mut camp = campaign("sp", special, 3, vec![drop("d", 60, 0)]);
+        camp.channels = vec![acl(10)];
+        let mut s = prio(&["Special Events"]);
+        s.mode = PriorityMode::EndingSoonest;
+        let got = choose(
+            &[camp.clone()],
+            &[live(10, &chatting, 5, true)],
+            &s,
+            None,
+            now(),
+        );
+        assert_eq!(got.map(|c| c.channel_id), Some(10));
+        let other = choose(&[camp], &[live(11, &chatting, 5, true)], &s, None, now());
+        assert!(
+            other.is_none(),
+            "channels not named by the campaign still do not count"
+        );
+    }
+
+    #[test]
+    fn proven_games_are_mined_before_guesses_of_equal_priority() {
+        let (a, b) = (game(1, "Alpha"), game(2, "Beta"));
+        let mut guess = campaign("guess", a.clone(), 1, vec![drop("d1", 60, 0)]);
+        guess.link_verified = false; // ends sooner but nobody knows if it is linked
+        let proven = campaign("proven", b.clone(), 9, vec![drop("d2", 60, 0)]);
+        let cands = vec![live(1, &a, 1, true), live(2, &b, 1, true)];
+        let s = Settings {
+            mode: PriorityMode::EndingSoonest,
+            ..Settings::default()
+        };
+        let got = choose(&[guess.clone(), proven.clone()], &cands, &s, None, now());
+        assert_eq!(got.map(|c| c.campaign_id), Some("proven".into()));
+        // but an explicit priority still wins over proof
+        let mut s2 = s.clone();
+        s2.priority = vec!["Alpha".into()];
+        let got = choose(&[guess, proven], &cands, &s2, None, now());
+        assert_eq!(got.map(|c| c.campaign_id), Some("guess".into()));
     }
 
     #[test]

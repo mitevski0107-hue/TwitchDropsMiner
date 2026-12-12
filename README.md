@@ -4,7 +4,7 @@ Earns timed Twitch drops without playing video. A Rust rewrite of
 [DevilXD/TwitchDropsMiner](https://github.com/DevilXD/TwitchDropsMiner) (MIT), with a local web
 dashboard instead of a Tk window. The original Python app is kept in [`python-legacy/`](python-legacy).
 
-> **Status: built and unit-tested, not yet proven against a live account.** All 113 tests run against
+> **Status: built and unit-tested, not yet proven against a live account.** All 123 tests run against
 > recorded-shape fixtures and a mock Twitch. Run `tdm doctor` on your own account first (below).
 > Twitch changes its API often and its Terms of Service restrict automation: use it at your own risk,
 > and expect it to break now and then.
@@ -15,14 +15,23 @@ dashboard instead of a Tk window. The original Python app is kept in [`python-le
    lives in the **system tray** (click the `^` next to the clock if you don't see the purple icon).
 2. First start only: your browser opens Twitch's activation page by itself. Type the code shown there
    (it is also on the dashboard and in the icon's tooltip). No password goes through this app.
-3. That's it. By default it mines every game your account is linked to, ending-soonest first. To pick
-   games, left-click the tray icon (opens the dashboard) and press a suggested game.
+3. That's it. It looks at the live channels that have drops, finds the campaigns by itself, and starts
+   mining. Twitch only tells the app whether your account is linked to a game after progress begins, so it
+   tries a game for a minute, reads your inventory, and moves on if you are not linked (it remembers).
+   To choose games, left-click the tray icon (opens the dashboard) and use *Mine this first* on the
+   Campaigns tab.
+
+**Where files go:** next to `tdm.exe`: `session.json` (your login: keep it private), `settings.json`,
+`links.json`, `claims.jsonl`, `tdm.log`. Put the exe in its own folder (not the loose Downloads folder).
+Moving that folder moves everything. If the exe's folder is read-only the app uses
+`%APPDATA%\twitch-drops-miner` instead; data from an older install there is moved next to the exe on
+first start.
 
 Link your Twitch account to games at <https://www.twitch.tv/drops/campaigns>; unlinked games earn nothing.
 
 **Tray menu:** status line, Open dashboard, Pause/Resume mining, Reload campaigns, *Start with Windows*,
 Open data folder, Quit. Left-click the icon to open the dashboard. Launching `tdm.exe` a second time
-just opens the dashboard of the running one. Everything is logged to `tdm.log` in the data folder.
+just opens the dashboard of the running one. Everything is logged to `tdm.log`.
 
 Windows may show a SmartScreen warning because the exe is not code-signed (signing needs a paid certificate):
 choose *More info* then *Run anyway*.

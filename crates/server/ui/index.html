@@ -5,162 +5,318 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Twitch Drops Miner</title>
 <style>
-  :root { --bg:#f6f6f9; --card:#fff; --text:#18181b; --muted:#6b6b76; --line:#e3e3ea; --accent:#9146ff; --ok:#1a9d55; --warn:#d98a00; --bad:#d6334a; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#0e0e10; --card:#18181b; --text:#efeff1; --muted:#9a9aa5; --line:#2e2e35; } }
-  * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 system-ui, sans-serif; }
-  header { display:flex; align-items:center; gap:12px; padding:12px 20px; background:var(--card); border-bottom:1px solid var(--line); position:sticky; top:0; z-index:2; }
-  header h1 { font-size:17px; margin:0; flex:1; }
-  main { max-width:1000px; margin:0 auto; padding:16px; display:grid; gap:16px; }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; }
-  .card h2 { margin:0 0 10px; font-size:14px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); }
-  .pill { padding:2px 10px; border-radius:99px; font-size:12px; font-weight:600; background:var(--line); color:var(--text); }
-  .pill.mining { background:var(--ok); color:#fff; } .pill.error { background:var(--bad); color:#fff; } .pill.need_login { background:var(--warn); color:#fff; }
-  button { font:inherit; padding:6px 14px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--text); cursor:pointer; }
-  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
-  button:disabled { opacity:.5; cursor:default; }
-  .bar { height:8px; background:var(--line); border-radius:4px; overflow:hidden; } .bar > i { display:block; height:100%; background:var(--accent); }
-  .muted { color:var(--muted); } .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
-  .code { font:700 28px/1 ui-monospace, monospace; letter-spacing:.15em; margin:8px 0; }
-  .game { margin-top:14px; font-weight:600; } .camp { margin:6px 0 0; padding-left:12px; border-left:3px solid var(--line); }
-  .drop { display:grid; grid-template-columns: 1fr 90px; gap:2px 10px; margin:6px 0; font-size:14px; }
-  .chip { cursor:pointer; padding:2px 10px; border-radius:99px; border:1px solid var(--accent); color:var(--accent); background:transparent; font-size:13px; }
-  .badge { font-size:11px; padding:1px 7px; border-radius:6px; background:var(--line); } .badge.bad { background:var(--bad); color:#fff; } .badge.ok { background:var(--ok); color:#fff; }
-  textarea, select, input[type=text] { width:100%; font:inherit; padding:6px 8px; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--text); }
-  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:12px; } @media (max-width:640px) { .grid2 { grid-template-columns:1fr; } }
-  pre { margin:0; max-height:240px; overflow:auto; font:12px/1.5 ui-monospace, monospace; white-space:pre-wrap; }
-  .lvl-error { color:var(--bad); } .lvl-warn { color:var(--warn); }
-  table { width:100%; border-collapse:collapse; font-size:14px; } td, th { text-align:left; padding:4px 8px; border-bottom:1px solid var(--line); }
+  :root {
+    --bg:#0e0e10; --panel:#18181b; --panel2:#1f1f23; --line:#2e2e35; --text:#efeff1; --muted:#a0a0ab;
+    --accent:#9146ff; --accent2:#772ce8; --ok:#2fbf71; --warn:#f0a020; --bad:#eb4d63; --radius:12px;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg:#f4f4f7; --panel:#fff; --panel2:#f0f0f4; --line:#e1e1e8; --text:#16161a; --muted:#6a6a76; }
+  }
+  * { box-sizing:border-box; }
+  html { color-scheme: dark light; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 system-ui, "Segoe UI", sans-serif; }
+  a { color:var(--accent); }
+  button, input, select, textarea { font:inherit; color:inherit; }
   [hidden] { display:none !important; }
+
+  /* header + tabs */
+  header.top { background:var(--panel); border-bottom:1px solid var(--line); position:sticky; top:0; z-index:5; }
+  .bar { max-width:1080px; margin:0 auto; padding:10px 20px; display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  .logo { width:34px; height:34px; border-radius:10px; background:linear-gradient(135deg,#a970ff,#772ce8); display:grid; place-items:center; }
+  .logo i { width:11px; height:15px; background:#fff; border-radius:50% 50% 50% 50% / 60% 60% 40% 40%; display:block; }
+  .title { font-weight:700; font-size:17px; }
+  .grow { flex:1; }
+  .pill { display:inline-flex; align-items:center; gap:7px; padding:3px 12px 3px 10px; border-radius:99px; background:var(--panel2); border:1px solid var(--line); font-size:13px; font-weight:600; }
+  .pill::before { content:""; width:8px; height:8px; border-radius:50%; background:var(--muted); }
+  .pill.mining::before { background:var(--ok); box-shadow:0 0 0 3px #2fbf7140; animation:pulse 2s infinite; }
+  .pill.need_login::before { background:var(--warn); } .pill.error::before { background:var(--bad); } .pill.paused::before { background:#7b7b88; }
+  @keyframes pulse { 50% { box-shadow:0 0 0 6px #2fbf7110; } }
+  nav { max-width:1080px; margin:0 auto; padding:0 12px; display:flex; gap:2px; overflow-x:auto; }
+  nav button { background:none; border:0; padding:10px 16px; cursor:pointer; color:var(--muted); border-bottom:2px solid transparent; font-weight:600; white-space:nowrap; }
+  nav button.on { color:var(--text); border-color:var(--accent); }
+  nav .count { background:var(--panel2); border-radius:99px; padding:0 7px; font-size:12px; margin-left:5px; }
+  main { max-width:1080px; margin:0 auto; padding:20px; display:grid; gap:16px; }
+
+  /* controls */
+  .btn { background:var(--panel2); border:1px solid var(--line); border-radius:9px; padding:7px 14px; cursor:pointer; font-weight:600; text-decoration:none; color:var(--text); display:inline-block; }
+  .btn:hover { border-color:var(--accent); }
+  .btn.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .btn.primary:hover { background:var(--accent2); }
+  .btn.small { padding:3px 10px; font-size:13px; }
+  .btn:disabled { opacity:.5; cursor:default; }
+  .field { display:flex; flex-direction:column; gap:5px; }
+  .field > span, .label { font-size:13px; font-weight:600; color:var(--muted); }
+  input[type=text], input[type=password], input[type=search], select, textarea {
+    width:100%; background:var(--panel2); border:1px solid var(--line); border-radius:9px; padding:8px 10px; outline:none;
+  }
+  input:focus, select:focus, textarea:focus { border-color:var(--accent); }
+  textarea { resize:vertical; min-height:120px; }
+
+  /* cards */
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:var(--radius); padding:18px; }
+  .card h2 { margin:0 0 12px; font-size:13px; letter-spacing:.07em; text-transform:uppercase; color:var(--muted); }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .muted { color:var(--muted); } .small { font-size:13px; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:16px; } .grid3 { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; }
+  @media (max-width:760px) { .grid2, .grid3 { grid-template-columns:1fr; } }
+  .progress { height:10px; background:var(--panel2); border-radius:6px; overflow:hidden; }
+  .progress > i { display:block; height:100%; background:linear-gradient(90deg,var(--accent2),#bf94ff); border-radius:6px; transition:width .6s; }
+  .badge { font-size:12px; font-weight:600; padding:1px 9px; border-radius:99px; background:var(--panel2); border:1px solid var(--line); white-space:nowrap; }
+  .badge.ok { background:#2fbf7122; border-color:#2fbf7160; color:var(--ok); } .badge.bad { background:#eb4d6322; border-color:#eb4d6360; color:var(--bad); }
+  .badge.warn { background:#f0a02022; border-color:#f0a02060; color:var(--warn); }
+
+  /* hero */
+  .hero { display:grid; grid-template-columns:auto 1fr; gap:18px; align-items:center; }
+  .hero .art { width:84px; height:84px; border-radius:14px; background:var(--panel2); display:grid; place-items:center; overflow:hidden; border:1px solid var(--line); }
+  .hero .art img { width:100%; height:100%; object-fit:cover; }
+  .hero h3 { margin:0; font-size:22px; line-height:1.2; }
+  .spinner { width:22px; height:22px; border:3px solid var(--line); border-top-color:var(--accent); border-radius:50%; animation:spin 1s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  .stat b { display:block; font-size:26px; line-height:1.1; } .stat span { color:var(--muted); font-size:13px; }
+  .alert { border:1px solid #f0a02060; background:#f0a02012; border-radius:10px; padding:12px 14px; }
+  .code { font:700 34px/1 ui-monospace, Consolas, monospace; letter-spacing:.18em; margin:10px 0; }
+
+  /* campaigns */
+  .game { display:grid; gap:10px; }
+  .gamehead { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  .gamehead h3 { margin:0; font-size:17px; }
+  .camp { border:1px solid var(--line); border-radius:10px; padding:12px; background:var(--panel2); display:grid; gap:8px; }
+  .drops { display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:8px; }
+  .drop { display:grid; grid-template-columns:44px 1fr; gap:8px; align-items:center; background:var(--panel); border:1px solid var(--line); border-radius:9px; padding:8px; }
+  .drop img, .drop .ph { width:44px; height:44px; border-radius:8px; object-fit:cover; background:var(--panel2); }
+  .drop .nm { font-weight:600; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .drop.done { opacity:.6; }
+  table { width:100%; border-collapse:collapse; } td, th { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); font-size:14px; }
+  pre.log { margin:0; max-height:520px; overflow:auto; font:12.5px/1.6 ui-monospace, Consolas, monospace; white-space:pre-wrap; }
+  .lvl-error { color:var(--bad); } .lvl-warn { color:var(--warn); }
+  .toast { position:fixed; bottom:18px; left:50%; transform:translateX(-50%); background:var(--panel); border:1px solid var(--accent); border-radius:10px; padding:9px 16px; box-shadow:0 8px 30px #0008; z-index:9; }
 </style>
 </head>
 <body>
-<header>
-  <h1>Twitch Drops Miner</h1>
-  <span id="user" class="muted"></span>
-  <span id="status" class="pill">…</span>
-  <button id="pause" title="Stop watching until you resume">Pause</button>
-  <button id="reload" title="Re-scan campaigns now">Reload</button>
-  <button id="logout">Log out</button>
+<header class="top">
+  <div class="bar">
+    <div class="logo"><i></i></div><div class="title">Twitch Drops Miner</div>
+    <span class="grow"></span>
+    <span id="user" class="muted"></span>
+    <span id="status" class="pill">Starting</span>
+    <button class="btn" id="pause" hidden>Pause</button>
+    <button class="btn" id="reload" title="Look for campaigns again and retry games that showed no progress">Reload</button>
+    <button class="btn" id="logout" hidden>Log out</button>
+  </div>
+  <nav id="tabs">
+    <button data-tab="overview" class="on">Overview</button>
+    <button data-tab="campaigns">Campaigns<span class="count" id="campCount">0</span></button>
+    <button data-tab="settings">Settings</button>
+    <button data-tab="activity">Activity</button>
+  </nav>
 </header>
+
 <main>
   <section class="card" id="loginCard" hidden>
     <h2>Log in</h2>
     <div id="loginIdle">
-      <p>Twitch shows you a short code; you type it on twitch.tv. No password goes through this app.</p>
+      <p style="margin-top:0">Twitch shows a short code and you type it on twitch.tv. No password goes through this app.</p>
       <div class="row">
-        <button class="primary" id="startLogin">Log in with Twitch</button>
-        <label class="muted">Client
-          <select id="client"><option value="smartbox">Smart TV</option><option value="android_app">Android app</option><option value="web">Web</option></select>
+        <button class="btn primary" id="startLogin">Log in with Twitch</button>
+        <label class="row small muted">Client
+          <select id="client" style="width:auto"><option value="smartbox">Smart TV (works today)</option><option value="android_app">Android app</option><option value="web">Web</option></select>
         </label>
       </div>
-      <p class="muted" id="loginError"></p>
+      <p class="muted small" id="loginError"></p>
     </div>
     <div id="loginCode" hidden>
-      <p>Open <a id="loginUrl" target="_blank" rel="noopener noreferrer"></a> and enter:</p>
+      <p style="margin-top:0">Open <a id="loginUrl" target="_blank" rel="noopener noreferrer"></a> and enter this code:</p>
       <div class="code" id="codeText"></div>
-      <div class="row"><button id="copyCode">Copy code</button><button id="cancelLogin">Cancel</button></div>
-      <p class="muted">The Twitch page opens by itself when this app runs from the tray.</p>
+      <div class="row"><button class="btn" id="copyCode">Copy code</button><button class="btn" id="cancelLogin">Cancel</button></div>
+      <p class="muted small">This page continues by itself once you finish on Twitch.</p>
     </div>
   </section>
 
-  <section class="card" id="nowCard">
-    <h2>Now</h2>
-    <div id="now"></div>
-    <p class="muted" id="reason"></p>
-  </section>
+  <div id="tab-overview" class="tab" style="display:grid;gap:16px">
+    <section class="card" id="nowCard"></section>
+    <div class="grid3" id="stats"></div>
+    <section class="card" id="attention" hidden></section>
+    <section class="card"><h2>Recently claimed</h2><div id="claims" class="muted">Nothing claimed yet.</div></section>
+  </div>
 
-  <section class="card">
-    <h2>Campaigns <input type="text" id="filter" placeholder="filter by game or campaign" style="width:260px;float:right"></h2>
-    <div id="campaigns" class="muted">Nothing loaded yet.</div>
-  </section>
+  <div id="tab-campaigns" class="tab" style="display:none;gap:16px">
+    <div class="row">
+      <input type="search" id="filter" placeholder="Search games and campaigns" style="max-width:340px">
+      <select id="sort" style="width:auto">
+        <option value="state">Linked and in progress first</option><option value="ending">Ending soonest</option><option value="name">Name</option>
+      </select>
+      <span class="muted small" id="campSummary"></span>
+    </div>
+    <div id="campaigns" style="display:grid;gap:16px"></div>
+  </div>
 
-  <section class="card">
-    <h2>Settings</h2>
-    <div id="suggest" class="row" style="margin-bottom:10px" hidden>
-      <span class="muted">Add a game that has campaigns right now:</span><span id="suggestChips" class="row"></span>
-    </div>
-    <div class="grid2">
-      <label>Priority list (one game per line, best first)<textarea id="priority" rows="6"></textarea></label>
-      <label>Exclude list (never mined)<textarea id="exclude" rows="6"></textarea></label>
-    </div>
-    <div class="row" style="margin-top:10px">
-      <label>Games outside the priority list
-        <select id="mode"><option value="priority_only">Don't mine them</option><option value="ending_soonest">Mine, ending soonest first</option><option value="low_availability_first">Mine, rarest first</option></select>
-      </label>
-      <label><input type="checkbox" id="unlinked"> Also mine games my account is not linked to</label>
-      <button class="primary" id="save">Save</button><span id="saved" class="muted"></span>
-    </div>
-  </section>
-
-  <section class="card">
-    <h2>Notifications</h2>
-    <p class="muted" id="notifyState"></p>
-    <div class="grid2">
-      <label>Discord webhook address<input type="password" id="discord" autocomplete="off" placeholder="https://discord.com/api/webhooks/..."></label>
-      <div>
-        <label>Telegram bot token<input type="password" id="tgToken" autocomplete="off"></label>
-        <label>Telegram chat (number or @name)<input type="text" id="tgChat" autocomplete="off"></label>
+  <div id="tab-settings" class="tab" style="display:none;gap:16px">
+    <section class="card">
+      <h2>What to mine</h2>
+      <div id="suggest" hidden style="margin-bottom:12px">
+        <span class="label">Games with campaigns right now (click to prioritise)</span>
+        <div class="row" id="suggestChips" style="margin-top:6px"></div>
       </div>
-    </div>
-    <div class="row" style="margin-top:10px">
-      <button class="primary" id="saveNotify">Save</button><button id="testNotify">Send test</button><span id="notifyMsg" class="muted"></span>
-    </div>
-    <p class="muted">Messages: drop claimed, mining stalled, login expired. Leave all fields empty and save to turn them off. Saved secrets are never shown again.</p>
-  </section>
+      <div class="grid2">
+        <label class="field"><span>Priority games (one per line, best first)</span><textarea id="priority" placeholder="Games you want first. Leave empty to let the app choose."></textarea></label>
+        <label class="field"><span>Never mine these</span><textarea id="exclude"></textarea></label>
+      </div>
+      <div class="grid2" style="margin-top:14px">
+        <label class="field"><span>Other games</span>
+          <select id="mode">
+            <option value="ending_soonest">Mine them too, ending soonest first (recommended)</option>
+            <option value="low_availability_first">Mine them too, rarest campaigns first</option>
+            <option value="priority_only">Only the priority games</option>
+          </select>
+        </label>
+        <div class="field"><span>Linking</span>
+          <label class="row" style="padding:8px 0"><input type="checkbox" id="unlinked"> Also mine games my account is not linked to (earns nothing)</label>
+        </div>
+      </div>
+      <div class="row" style="margin-top:14px"><button class="btn primary" id="save">Save</button><span id="saved" class="muted small"></span></div>
+    </section>
 
-  <div class="grid2">
-    <section class="card"><h2>Claimed</h2><div id="claims" class="muted">No claims yet.</div></section>
-    <section class="card"><h2>Log</h2><pre id="log"></pre></section>
+    <section class="card">
+      <h2>Notifications</h2>
+      <p class="muted small" id="notifyState" style="margin-top:0"></p>
+      <div class="grid2">
+        <label class="field"><span>Discord webhook address</span><input type="password" id="discord" autocomplete="off" placeholder="https://discord.com/api/webhooks/..."></label>
+        <div style="display:grid;gap:10px">
+          <label class="field"><span>Telegram bot token</span><input type="password" id="tgToken" autocomplete="off"></label>
+          <label class="field"><span>Telegram chat (number or @name)</span><input type="text" id="tgChat" autocomplete="off"></label>
+        </div>
+      </div>
+      <div class="row" style="margin-top:14px"><button class="btn primary" id="saveNotify">Save</button><button class="btn" id="testNotify">Send test</button><span id="notifyMsg" class="muted small"></span></div>
+      <p class="muted small">You get a message when a drop is claimed, mining stalls, or the login expires. Saving empty fields turns them off. Saved secrets are never shown again.</p>
+    </section>
+  </div>
+
+  <div id="tab-activity" class="tab" style="display:none;gap:16px">
+    <section class="card"><h2>Log</h2><pre class="log" id="log"></pre></section>
   </div>
 </main>
+
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
 const h = (tag, props = {}, ...kids) => {
   const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(props)) { if (k === "class") el.className = v; else if (k === "style") el.style.cssText = v; else el[k] = v; }
-  for (const kid of kids) el.append(kid);
+  for (const [k, v] of Object.entries(props)) { if (k === "class") el.className = v; else if (k === "style") el.style.cssText = v; else if (v !== undefined && v !== null) el[k] = v; }
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) el.append(kid);
   return el;
 };
-const post = (url, body) => fetch(url, { method: url === "/api/settings" || url === "/api/client" ? "PUT" : "POST", headers: { "x-tdm": "1", "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+const api = (method, url, body) => fetch(url, { method, headers: { "x-tdm": "1", "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+const toast = (msg) => { const t = h("div", { class: "toast" }, msg); document.body.append(t); setTimeout(() => t.remove(), 2600); };
+const safeImg = (u) => typeof u === "string" && /^https:\/\//.test(u) ? u : null;
 let snap = null, formDirty = false;
 
-function bar(done, total) { const p = total ? Math.min(100, Math.round(done / total * 100)) : 0; return h("div", { class: "bar" }, h("i", { style: `width:${p}%` })); }
-function ends(iso) { const ms = new Date(iso) - Date.now(); if (ms < 0) return "ended"; const d = Math.floor(ms / 864e5); return d >= 1 ? `${d}d left` : `${Math.max(1, Math.round(ms / 36e5))}h left`; }
+const bar = (done, total) => h("div", { class: "progress" }, h("i", { style: `width:${total ? Math.min(100, done / total * 100) : 0}%` }));
+const ago = (iso) => { const s = (Date.now() - new Date(iso)) / 1000; return s < 90 ? "just now" : s < 5400 ? Math.round(s / 60) + " min ago" : s < 129600 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " d ago"; };
+const left = (iso) => { const ms = new Date(iso) - Date.now(); if (ms <= 0) return "ended"; const m = ms / 6e4; return m < 90 ? Math.round(m) + " min left" : m < 2880 ? Math.round(m / 60) + " h left" : Math.round(m / 1440) + " d left"; };
+const minutes = (m) => m < 1 ? "under a minute" : m < 90 ? `about ${Math.round(m)} min` : `about ${(m / 60).toFixed(1)} h`;
+
+for (const b of document.querySelectorAll("#tabs button")) b.onclick = () => showTab(b.dataset.tab);
+function showTab(name) {
+  for (const b of document.querySelectorAll("#tabs button")) b.classList.toggle("on", b.dataset.tab === name);
+  for (const t of document.querySelectorAll(".tab")) t.style.display = t.id === "tab-" + name ? "grid" : "none";
+}
 
 function render(s) {
   snap = s;
-  const st = s.status.state;
-  $("status").textContent = st.replace("_", " ");
+  const st = s.paused && s.status.state !== "need_login" ? "paused" : s.status.state;
+  $("status").textContent = ({ mining: "Mining", idle: "Idle", starting: "Starting", need_login: "Login needed", error: "Problem", paused: "Paused" })[st] || st;
   $("status").className = "pill " + st;
   $("user").textContent = s.user ? "@" + s.user : "";
   $("logout").hidden = !s.user;
-  $("reload").disabled = st === "need_login";
-  $("pause").hidden = st === "need_login";
-  $("pause").textContent = s.paused ? "Resume" : "Pause";
-  $("loginCard").hidden = st !== "need_login";
-  $("loginCode").hidden = !s.login;
-  $("loginIdle").hidden = !!s.login;
-  if (s.login) { $("codeText").textContent = s.login.user_code; $("loginUrl").textContent = s.login.url; $("loginUrl").href = /^https:\/\//.test(s.login.url) ? s.login.url : "#"; }
-  $("loginError").textContent = st === "error" ? s.status.message : "";
+  $("pause").hidden = !s.user; $("pause").textContent = s.paused ? "Resume" : "Pause";
+  $("reload").disabled = !s.user;
+  $("campCount").textContent = s.campaigns.length;
 
-  const now = $("now"); now.replaceChildren();
-  if (s.watching) {
-    const w = s.watching;
-    now.append(h("div", { class: "row" }, h("b", {}, w.channel), h("span", { class: "muted" }, `${w.game} · ${w.campaign}`), s.stalled ? h("span", { class: "badge bad" }, "stalled") : ""),
-      h("div", { style: "margin:8px 0 4px" }, `${w.drop_name}: ${w.minutes} / ${w.required_minutes} min`), bar(w.minutes, w.required_minutes));
-  } else now.append(h("span", { class: "muted" }, "Not watching anything."));
-  $("reason").textContent = s.reason;
-  if (st === "error") $("reason").textContent = s.status.message;
+  const needLogin = s.status.state === "need_login";
+  $("loginCard").hidden = !needLogin;
+  $("loginCode").hidden = !s.login; $("loginIdle").hidden = !!s.login;
+  if (s.login) { $("codeText").textContent = s.login.user_code; const a = $("loginUrl"); a.textContent = s.login.url; a.href = /^https:\/\/www\.twitch\.tv\//.test(s.login.url) ? s.login.url : "#"; }
+  $("loginError").textContent = s.status.state === "error" ? s.status.message : "";
+  $("tabs").style.visibility = needLogin ? "hidden" : "visible";
+  for (const t of document.querySelectorAll(".tab")) t.style.visibility = needLogin ? "hidden" : "visible";
 
-  renderCampaigns();
-  renderSuggestions(s);
-  $("claims").replaceChildren(s.claims.length ? h("table", {}, ...s.claims.map(c => h("tr", {}, h("td", {}, new Date(c.at).toLocaleString()), h("td", {}, c.drop_name), h("td", { class: "muted" }, c.game)))) : "No claims yet.");
+  renderNow(s); renderStats(s); renderAttention(s); renderClaims(s);
+  renderCampaigns(); renderSuggestions(s);
   $("log").replaceChildren(...[...s.log].reverse().map(l => h("div", { class: "lvl-" + l.level }, `${new Date(l.at).toLocaleTimeString()}  ${l.text}`)));
   const n = s.notifications;
   $("notifyState").textContent = `Discord: ${n.discord ? "set up" : "off"} · Telegram: ${n.telegram ? "set up" : "off"}`;
   if (!formDirty) fillSettings(s.settings);
+}
+
+function firstImage(camp, dropId) {
+  const d = camp && camp.drops.find(x => x.id === dropId);
+  return d && d.benefits.map(b => safeImg(b.image_url)).find(Boolean);
+}
+
+function renderNow(s) {
+  const box = $("nowCard"); box.replaceChildren();
+  const w = s.watching;
+  if (w) {
+    const camp = s.campaigns.find(c => c.drops.some(d => d.id === w.drop_id));
+    const img = firstImage(camp, w.drop_id);
+    const remaining = w.required_minutes - w.minutes;
+    box.append(h("div", { class: "hero" },
+      h("div", { class: "art" }, img ? h("img", { src: img, alt: "" }) : h("span", { class: "muted" }, "🎁")),
+      h("div", { style: "display:grid;gap:8px;min-width:0" },
+        h("div", { class: "row" }, h("h3", {}, w.drop_name), s.stalled ? h("span", { class: "badge warn" }, "no progress lately") : h("span", { class: "badge ok" }, "earning")),
+        h("div", { class: "muted" }, `${w.game} · ${w.campaign} · watching ${w.channel}`),
+        bar(w.minutes, w.required_minutes),
+        h("div", { class: "row small muted" }, h("span", {}, `${w.minutes} / ${w.required_minutes} min`), h("span", {}, remaining > 0 ? `${minutes(remaining)} to go` : "ready to claim")))));
+    return;
+  }
+  if (s.scanning) {
+    box.append(h("div", { class: "row" }, h("div", { class: "spinner" }), h("div", {}, h("b", {}, "Looking for drops…"), h("div", { class: "muted small" }, "Checking live channels on Twitch. This takes a few seconds."))));
+    return;
+  }
+  box.append(h("h3", { style: "margin:0 0 6px;font-size:20px" }, s.paused ? "Paused" : "Not watching anything right now"), h("p", { class: "muted", style: "margin:0" }, s.reason));
+}
+
+function renderStats(s) {
+  const verified = new Set(s.campaigns.filter(c => c.link_verified && c.linked).map(c => c.game.id)).size;
+  const items = [
+    [s.campaigns.length, "campaigns found", `${s.scan.games} games · ${s.scan.channels} live channels`],
+    [verified, "games confirmed linked", "confirmed by Twitch or by progress"],
+    [s.claims.length, "drops claimed", s.claims[0] ? "last " + ago(s.claims[0].at) : "none yet"],
+  ];
+  $("stats").replaceChildren(...items.map(([n, l, sub]) => h("div", { class: "card stat" }, h("b", {}, String(n)), h("span", {}, l), h("div", { class: "muted small" }, sub))));
+}
+
+function renderAttention(s) {
+  const box = $("attention"); box.replaceChildren();
+  const items = [];
+  for (const k of s.skipped) {
+    const unlinked = k.reason === "not_linked";
+    items.push(h("div", { class: "alert" },
+      h("b", {}, unlinked ? `${k.game}: your account is not linked` : `${k.game}: no progress`),
+      h("div", { class: "small muted" }, (unlinked ? "Twitch says the account is not linked to this game, so its drops would not be given to you; it is set aside" : "No progress was seen on two channels, so it is set aside") + (k.minutes_left ? ` (tries again in ${minutes(k.minutes_left)})` : "") + "."),
+      h("div", { class: "row", style: "margin-top:8px" },
+        k.link_url && /^https:\/\//.test(k.link_url) ? h("a", { class: "btn small", href: k.link_url, target: "_blank", rel: "noopener noreferrer" }, "Link this game") : null,
+        h("button", { class: "btn small", onclick: () => api("POST", "/api/reload") }, "I linked it, try again"))));
+  }
+  if (!s.notifications.discord && !s.notifications.telegram && s.claims.length) {
+    items.push(h("div", { class: "small muted" }, "Tip: set up Discord or Telegram under Settings to get a message when a drop is claimed."));
+  }
+  box.hidden = !items.length;
+  if (items.length) box.append(h("h2", {}, "Needs your attention"), h("div", { style: "display:grid;gap:10px" }, items));
+}
+
+function renderClaims(s) {
+  $("claims").replaceChildren(s.claims.length
+    ? h("table", {}, ...s.claims.slice(0, 10).map(c => h("tr", {}, h("td", {}, ago(c.at)), h("td", {}, h("b", {}, c.drop_name)), h("td", { class: "muted" }, c.game))))
+    : "Nothing claimed yet.");
+}
+
+function gameState(list) {
+  return {
+    verified: list.some(c => c.link_verified && c.linked),
+    no: list.some(c => c.link_verified && !c.linked),
+    progress: list.some(c => c.drops.some(d => d.current_minutes > 0 && !d.is_claimed)),
+  };
 }
 
 function renderCampaigns() {
@@ -172,61 +328,85 @@ function renderCampaigns() {
     if (!by.has(c.game.name)) by.set(c.game.name, []);
     by.get(c.game.name).push(c);
   }
+  const mode = $("sort").value;
+  const rank = ([, l]) => { const st = gameState(l); return st.progress ? 0 : st.verified ? 1 : st.no ? 3 : 2; };
+  const soonest = ([, l]) => Math.min(...l.map(c => +new Date(c.ends_at)));
+  const games = [...by].sort((a, b) => mode === "name" ? a[0].localeCompare(b[0])
+    : mode === "ending" ? soonest(a) - soonest(b)
+    : rank(a) - rank(b) || a[0].localeCompare(b[0]));
+  $("campSummary").textContent = `${games.length} games`;
   const box = $("campaigns"); box.replaceChildren();
-  if (!by.size) { box.append(snap.campaigns.length ? "No match." : "Nothing loaded yet."); return; }
-  for (const [game, list] of [...by].sort((a, b) => a[0].localeCompare(b[0]))) {
-    box.append(h("div", { class: "game" }, game));
+  if (!games.length) { box.append(h("div", { class: "card muted" }, snap.campaigns.length ? "No match." : "Nothing found yet. Press Reload to look again.")); return; }
+  const pri = new Set(snap.settings.priority.map(x => x.toLowerCase())), exc = new Set(snap.settings.exclude.map(x => x.toLowerCase()));
+  for (const [game, list] of games) {
+    const st = gameState(list), key = game.toLowerCase();
+    const card = h("section", { class: "card game" },
+      h("div", { class: "gamehead" }, h("h3", {}, game),
+        st.verified ? h("span", { class: "badge ok" }, "linked") : st.no ? h("span", { class: "badge bad" }, "not linked") : h("span", { class: "badge" }, "link unknown: found out by watching"),
+        pri.has(key) ? h("span", { class: "badge ok" }, "priority") : null, exc.has(key) ? h("span", { class: "badge bad" }, "excluded") : null,
+        h("span", { class: "grow" }),
+        !pri.has(key) ? h("button", { class: "btn small", onclick: () => setList(game, "priority") }, "Mine this first") : null,
+        !exc.has(key) ? h("button", { class: "btn small", onclick: () => setList(game, "exclude") }, "Never mine") : null));
     for (const c of list) {
-      const camp = h("div", { class: "camp" }, h("div", { class: "row" }, c.name, h("span", { class: "muted" }, ends(c.ends_at)),
-        c.linked ? h("span", { class: "badge ok" }, "linked") : h("span", { class: "badge bad" }, "not linked"),
-        c.channels.length ? h("span", { class: "badge" }, `${c.channels.length} channel${c.channels.length > 1 ? "s" : ""}`) : ""));
-      for (const d of c.drops) {
-        camp.append(h("div", { class: "drop" }, h("span", {}, d.name + (d.is_claimed ? " ✓" : "")), h("span", { class: "muted" }, d.is_claimed ? "claimed" : `${d.current_minutes}/${d.required_minutes}`), bar(d.is_claimed ? 1 : d.current_minutes, d.is_claimed ? 1 : d.required_minutes)));
-      }
-      box.append(camp);
+      card.append(h("div", { class: "camp" },
+        h("div", { class: "row" }, h("b", {}, c.name), h("span", { class: "muted small" }, left(c.ends_at)),
+          c.channels.length ? h("span", { class: "badge" }, `${c.channels.length} channel${c.channels.length > 1 ? "s" : ""}`) : null,
+          c.link_url && /^https:\/\//.test(c.link_url) && !st.verified ? h("a", { class: "small", href: c.link_url, target: "_blank", rel: "noopener noreferrer" }, "link account") : null),
+        h("div", { class: "drops" }, c.drops.map(d => {
+          const img = d.benefits.map(b => safeImg(b.image_url)).find(Boolean);
+          return h("div", { class: "drop" + (d.is_claimed ? " done" : "") },
+            img ? h("img", { src: img, alt: "", loading: "lazy" }) : h("div", { class: "ph" }),
+            h("div", { style: "min-width:0;display:grid;gap:3px" }, h("div", { class: "nm", title: d.name }, d.name + (d.is_claimed ? " ✓" : "")),
+              bar(d.is_claimed ? 1 : d.current_minutes, d.is_claimed ? 1 : d.required_minutes),
+              h("div", { class: "small muted" }, d.is_claimed ? "claimed" : `${d.current_minutes} / ${d.required_minutes} min`)));
+        }))));
     }
+    box.append(card);
   }
+}
+$("filter").addEventListener("input", renderCampaigns);
+$("sort").addEventListener("change", renderCampaigns);
+
+async function setList(game, which) {
+  const st = snap.settings, other = which === "priority" ? "exclude" : "priority";
+  const next = { priority: [...st.priority], exclude: [...st.exclude], mode: st.mode, mine_unlinked: st.mine_unlinked };
+  next[other] = next[other].filter(x => x.toLowerCase() !== game.toLowerCase());
+  if (!next[which].some(x => x.toLowerCase() === game.toLowerCase())) next[which].push(game);
+  const res = await api("PUT", "/api/settings", next);
+  toast(res.ok ? (which === "priority" ? `${game} is now a priority` : `${game} will not be mined`) : "Could not save");
 }
 
 function renderSuggestions(s) {
   const have = new Set([...s.settings.priority, ...s.settings.exclude].map(x => x.toLowerCase()));
-  const games = [...new Set(s.campaigns.filter(c => c.linked && Date.parse(c.ends_at) > Date.now()).map(c => c.game.name))]
-    .filter(g => !have.has(g.toLowerCase())).sort().slice(0, 12);
+  const games = [...new Set(s.campaigns.filter(c => c.linked && Date.parse(c.ends_at) > Date.now()).map(c => c.game.name))].filter(g => !have.has(g.toLowerCase())).sort().slice(0, 16);
   $("suggest").hidden = !games.length;
-  $("suggestChips").replaceChildren(...games.map(g => h("button", { class: "chip", onclick: async () => {
-    const list = [...s.settings.priority, g];
-    await post("/api/settings", { ...s.settings, priority: list, exclude: [...s.settings.exclude] });
-  } }, "+ " + g)));
+  $("suggestChips").replaceChildren(...games.map(g => h("button", { class: "btn small", onclick: () => setList(g, "priority") }, "+ " + g)));
 }
 
 function fillSettings(st) {
   $("priority").value = st.priority.join("\n");
   $("exclude").value = [...st.exclude].join("\n");
-  $("mode").value = st.mode;
-  $("unlinked").checked = st.mine_unlinked;
+  $("mode").value = st.mode; $("unlinked").checked = st.mine_unlinked;
 }
 const lines = (id) => $(id).value.split("\n").map(x => x.trim()).filter(Boolean);
-for (const id of ["priority", "exclude", "mode", "unlinked"]) $(id).addEventListener("input", () => { formDirty = true; $("saved").textContent = ""; });
-$("filter").addEventListener("input", renderCampaigns);
+for (const id of ["priority", "exclude", "mode", "unlinked"]) $(id).addEventListener("input", () => { formDirty = true; $("saved").textContent = "Unsaved changes"; });
 $("save").onclick = async () => {
-  const res = await post("/api/settings", { priority: lines("priority"), exclude: lines("exclude"), mode: $("mode").value, mine_unlinked: $("unlinked").checked });
+  const res = await api("PUT", "/api/settings", { priority: lines("priority"), exclude: lines("exclude"), mode: $("mode").value, mine_unlinked: $("unlinked").checked });
   if (res.ok) { formDirty = false; $("saved").textContent = "Saved."; } else $("saved").textContent = "Not saved: " + await res.text();
 };
-$("reload").onclick = () => post("/api/reload");
-$("pause").onclick = () => post(snap && snap.paused ? "/api/resume" : "/api/pause");
-$("copyCode").onclick = async () => { try { await navigator.clipboard.writeText($("codeText").textContent); $("copyCode").textContent = "Copied"; setTimeout(() => $("copyCode").textContent = "Copy code", 1500); } catch (e) {} };
-$("logout").onclick = () => { if (confirm("Log out of Twitch?")) post("/api/logout"); };
-$("startLogin").onclick = async () => { await post("/api/client", { kind: $("client").value }); setTimeout(() => post("/api/login"), 300); };
-$("cancelLogin").onclick = () => post("/api/login/cancel");
-
 $("saveNotify").onclick = async () => {
   const v = (id) => $(id).value.trim() || null;
-  const res = await fetch("/api/notifications", { method: "PUT", headers: { "x-tdm": "1", "content-type": "application/json" },
-    body: JSON.stringify({ discord_webhook: v("discord"), telegram_token: v("tgToken"), telegram_chat: v("tgChat") }) });
+  const res = await api("PUT", "/api/notifications", { discord_webhook: v("discord"), telegram_token: v("tgToken"), telegram_chat: v("tgChat") });
   $("notifyMsg").textContent = res.ok ? "Saved." : "Not saved: " + await res.text();
   if (res.ok) for (const id of ["discord", "tgToken", "tgChat"]) $(id).value = "";
 };
-$("testNotify").onclick = async () => { await post("/api/notifications/test"); $("notifyMsg").textContent = "Test sent (see the log if nothing arrives)."; };
+$("testNotify").onclick = async () => { await api("POST", "/api/notifications/test"); $("notifyMsg").textContent = "Test sent. If nothing arrives, see the Activity tab."; };
+$("reload").onclick = async () => { await api("POST", "/api/reload"); toast("Looking again…"); };
+$("pause").onclick = () => api("POST", snap && snap.paused ? "/api/resume" : "/api/pause");
+$("logout").onclick = () => { if (confirm("Log out of Twitch?")) api("POST", "/api/logout"); };
+$("startLogin").onclick = async () => { await api("PUT", "/api/client", { kind: $("client").value }); setTimeout(() => api("POST", "/api/login"), 300); };
+$("cancelLogin").onclick = () => api("POST", "/api/login/cancel");
+$("copyCode").onclick = async () => { try { await navigator.clipboard.writeText($("codeText").textContent); toast("Code copied"); } catch (e) {} };
 
 function connect() {
   const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/events");
@@ -235,6 +415,7 @@ function connect() {
 }
 fetch("/api/state").then(r => r.json()).then(render).catch(() => {});
 connect();
+showTab("overview");
 </script>
 </body>
 </html>

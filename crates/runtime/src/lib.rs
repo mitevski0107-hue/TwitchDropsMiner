@@ -21,4 +21,4 @@ pub mod watch;
 pub use error::RuntimeError;
 pub use miner::{Command, Miner, MinerHandle, Snapshot, Timing};
 pub use net::{Endpoints, Twitch};
-pub use store::{Session, Store};
+pub use store::{LinkRecord, Session, Store};

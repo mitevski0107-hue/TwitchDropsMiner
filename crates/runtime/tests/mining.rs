@@ -23,6 +23,12 @@ fn timing() -> Timing {
         idle_retry: Duration::from_millis(200),
         idle_rescan: Duration::from_millis(200),
         stall_after: Duration::from_secs(300),
+        link_check_after: Duration::from_millis(150),
+        no_progress_after: if SHORT_NO_PROGRESS.with(std::cell::Cell::get) {
+            Duration::from_millis(250)
+        } else {
+            Duration::from_secs(300)
+        },
         login_poll: Some(Duration::from_millis(10)),
     }
 }
@@ -58,6 +64,17 @@ async fn op(server: &MockServer, name: &str, body: Value) {
         .and(path("/gql"))
         .and(body_partial_json(json!({"operationName": name})))
         .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(server)
+        .await;
+}
+
+/// Answers the first request for `name` only; later mounts answer the rest.
+async fn op_once(server: &MockServer, name: &str, body: Value) {
+    Mock::given(method("POST"))
+        .and(path("/gql"))
+        .and(body_partial_json(json!({"operationName": name})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .up_to_n_times(1)
         .mount(server)
         .await;
 }
@@ -111,6 +128,15 @@ async fn mount_world(server: &MockServer, drop_self: Value) {
         .await;
 }
 
+thread_local! {
+    static SHORT_NO_PROGRESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FRESH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn fresh_install() -> bool {
+    FRESH.with(std::cell::Cell::get)
+}
+
 struct Rig {
     handle: MinerHandle,
     task: tokio::task::JoinHandle<()>,
@@ -133,9 +159,12 @@ fn rig_full(
 ) -> Rig {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = Store::open(dir.path()).expect("store");
-    let mut settings = Settings::default();
-    settings.priority = vec!["Game One".into()];
-    store.save_settings(&settings).expect("settings");
+    // None keeps a brand new install: no settings file at all
+    if !fresh_install() {
+        let mut settings = Settings::default();
+        settings.priority = vec!["Game One".into()];
+        store.save_settings(&settings).expect("settings");
+    }
     if let Some(saved) = saved {
         store.save_session(&saved).expect("session");
     }
@@ -789,5 +818,338 @@ async fn pause_stops_watching_and_resume_continues() {
         !s.paused && s.status == Status::Mining
     })
     .await;
+    stop(rig).await;
+}
+
+/// The exact situation of a brand new install on the Smart TV client: Twitch
+/// shows no campaign list, nothing is in the inventory, and no game was
+/// chosen. The miner must find campaigns by itself and start mining.
+#[tokio::test]
+async fn a_new_install_finds_and_mines_campaigns_without_any_setup() {
+    let server = MockServer::start().await;
+    op(
+        &server,
+        "Inventory",
+        json!({"data":{"currentUser":{"inventory":{
+        "dropCampaignsInProgress":null,"gameEventDrops":[]}}}}),
+    )
+    .await;
+    op(
+        &server,
+        "ViewerDropsDashboard",
+        json!({"data":{"currentUser":{"dropCampaigns":null}}}),
+    )
+    .await;
+    // the broad query: plain GraphQL, one page, mixed games
+    Mock::given(method("POST"))
+        .and(path("/gql"))
+        .and(body_string_contains("systemFilters: [DROPS_ENABLED]"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"data":{"streams":{
+            "pageInfo":{"hasNextPage":false},"edges":[
+              {"cursor":"a","node":{"id":"900","viewersCount":50,"title":"live",
+                "game":{"id":"1001","displayName":"Game One","slug":"game-one"},
+                "broadcaster":{"id":"55","login":"streamer","displayName":"Streamer"}}},
+              {"cursor":"b","node":{"id":"901","viewersCount":900,"title":"special",
+                "game":{"id":"509658","displayName":"Just Chatting","slug":"just-chatting"},
+                "broadcaster":{"id":"77","login":"chatter","displayName":"Chatter"}}}]}}})),
+        )
+        .mount(&server)
+        .await;
+    // batched: Game One's channel earns a normal campaign, the chatting channel a special one
+    Mock::given(method("POST")).and(path("/gql"))
+        .and(body_string_contains("DropsHighlightService_AvailableDrops"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"data":{"channel":{"viewerDropCampaigns":[{"id":"normal","name":"Normal Campaign",
+              "game":{"id":"1001","displayName":"Game One","slug":"game-one"},"endAt":"2099-01-01T00:00:00Z",
+              "timeBasedDrops":[{"id":"dn","name":"Pin","startAt":"2020-01-01T00:00:00Z","endAt":"2099-01-01T00:00:00Z",
+                 "requiredMinutesWatched":30,"benefitEdges":[]}]}]}}},
+            {"data":{"channel":{"viewerDropCampaigns":[{"id":"special","name":"Holiday Special",
+              "game":{"id":"509663","displayName":"Special Events"},"endAt":"2099-06-01T00:00:00Z",
+              "timeBasedDrops":[{"id":"ds","name":"Card","startAt":"2020-01-01T00:00:00Z","endAt":"2099-06-01T00:00:00Z",
+                 "requiredMinutesWatched":60,"benefitEdges":[]}]}]}}}])))
+        .mount(&server).await;
+    op(
+        &server,
+        "VideoPlayerStreamInfoOverlayChannel",
+        json!({"data":{"user":null}}),
+    )
+    .await;
+    op(
+        &server,
+        "PlaybackAccessToken",
+        json!({"data":{"streamPlaybackAccessToken":{"value":"v","signature":"s"}}}),
+    )
+    .await;
+    op(
+        &server,
+        "DropCurrentSessionContext",
+        json!({"data":{"currentUser":{"dropCurrentSession":
+        {"dropID":"ds","currentMinutesWatched":3}}}}),
+    )
+    .await;
+    let addr = server.address();
+    for login in ["streamer", "chatter"] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/channel/hls/{login}.m3u8")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(format!("#EXTM3U\nhttp://{addr}/low.m3u8\n")),
+            )
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/low.m3u8"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string(format!("#EXTM3U\nhttp://{addr}/seg1.ts\n")),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("HEAD"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+
+    FRESH.with(|f| f.set(true));
+    let mut rig = rig(&server, true);
+    FRESH.with(|f| f.set(false));
+    let snap = until(&mut rig.handle, "mining something", |s| {
+        s.status == Status::Mining
+    })
+    .await;
+    assert_eq!(
+        snap.scan.campaigns, 2,
+        "both campaigns were found: {:?}",
+        snap.scan
+    );
+    assert!(snap.scan.channels >= 2 && snap.scan.games >= 2);
+    let w = snap.watching.expect("watching");
+    // the special campaign ends later, the normal one sooner: ending-soonest picks the normal one
+    assert_eq!(w.campaign, "Normal Campaign");
+    stop(rig).await;
+}
+
+#[tokio::test]
+async fn a_campaign_without_progress_on_two_channels_is_skipped_and_explained() {
+    let server = MockServer::start().await;
+    let inv = json!({"data":{"currentUser":{"inventory":{"dropCampaignsInProgress":[{
+        "id":"c1","name":"Unlinked Game Drops","game":{"id":"1001","displayName":"Game One","slug":"game-one"},
+        "startAt":"2020-01-01T00:00:00Z","endAt":"2099-01-01T00:00:00Z","self":{"isAccountConnected":true},
+        "accountLinkURL":"https://example.invalid/link",
+        "allow":{"isEnabled":true,"channels":[{"id":"55","name":"streamer"},{"id":"56","name":"other"}]},
+        "timeBasedDrops":[{"id":"d1","name":"Hat","startAt":"2020-01-01T00:00:00Z","endAt":"2099-01-01T00:00:00Z",
+            "requiredMinutesWatched":60,"benefitEdges":[],"self":{"currentMinutesWatched":0,"dropInstanceID":null,"isClaimed":false}}]}],
+        "gameEventDrops":[]}}}});
+    op(&server, "Inventory", inv).await;
+    op(
+        &server,
+        "ViewerDropsDashboard",
+        json!({"data":{"currentUser":{"dropCampaigns":null}}}),
+    )
+    .await;
+    op(&server, "DirectoryPage_Game", json!({"data":{"game":null}})).await;
+    // Twitch never reports a drop session: nothing is being earned
+    op(
+        &server,
+        "DropCurrentSessionContext",
+        json!({"data":{"currentUser":{"dropCurrentSession":null}}}),
+    )
+    .await;
+    op(
+        &server,
+        "PlaybackAccessToken",
+        json!({"data":{"streamPlaybackAccessToken":{"value":"v","signature":"s"}}}),
+    )
+    .await;
+    for (login, id) in [("streamer", "55"), ("other", "56")] {
+        Mock::given(method("POST")).and(path("/gql"))
+            .and(body_partial_json(json!({"operationName":"VideoPlayerStreamInfoOverlayChannel","variables":{"channel":login}})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data":{"user":{"id":id,"displayName":login,
+                "stream":{"id":"900","viewersCount":5,"game":{"id":"1001","displayName":"Game One"}},
+                "broadcastSettings":{"title":"x"}}}}))).mount(&server).await;
+        Mock::given(method("GET"))
+            .and(path(format!("/api/channel/hls/{login}.m3u8")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(format!("#EXTM3U\nhttp://{}/low.m3u8\n", server.address())),
+            )
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/low.m3u8"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(format!("#EXTM3U\nhttp://{}/seg1.ts\n", server.address())),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("HEAD"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+
+    SHORT_NO_PROGRESS.with(|f| f.set(true));
+    let mut rig = rig(&server, true);
+    SHORT_NO_PROGRESS.with(|f| f.set(false));
+    let snap = until(&mut rig.handle, "campaign skipped", |s| {
+        !s.skipped.is_empty()
+    })
+    .await;
+    assert_eq!(snap.skipped[0].campaign, "Unlinked Game Drops");
+    assert_eq!(
+        snap.skipped[0].link_url.as_deref(),
+        Some("https://example.invalid/link")
+    );
+    assert!(
+        snap.reason.contains("no progress") && snap.reason.contains("Link your account"),
+        "{}",
+        snap.reason
+    );
+    assert!(snap.watching.is_none());
+    stop(rig).await;
+}
+
+/// Twitch will not say up front which games are linked. The miner starts on a
+/// guess, and once progress shows up the inventory states the truth: an
+/// unlinked game is left, a linked one is kept and remembered.
+#[tokio::test]
+async fn it_reads_the_link_status_from_the_inventory_once_progress_starts() {
+    let server = MockServer::start().await;
+    // first look: nothing in progress. Later looks: Alpha started and is NOT linked, Beta is linked.
+    op_once(
+        &server,
+        "Inventory",
+        json!({"data":{"currentUser":{"inventory":{
+        "dropCampaignsInProgress":null,"gameEventDrops":[]}}}}),
+    )
+    .await;
+    let in_progress = |id: &str, game_id: &str, game: &str, end: &str, linked: bool| {
+        json!({
+        "id": id, "name": format!("{game} Drops"), "game": {"id": game_id, "displayName": game, "slug": game.to_lowercase()},
+        "startAt": "2020-01-01T00:00:00Z", "endAt": end, "self": {"isAccountConnected": linked},
+        "timeBasedDrops": [{"id": format!("d{id}"), "name": "Pin", "startAt": "2020-01-01T00:00:00Z", "endAt": end,
+            "requiredMinutesWatched": 60, "benefitEdges": [],
+            "self": {"currentMinutesWatched": 3, "dropInstanceID": null, "isClaimed": false}}]})
+    };
+    op(
+        &server,
+        "Inventory",
+        json!({"data":{"currentUser":{"inventory":{"dropCampaignsInProgress":[
+        in_progress("ca", "1", "Alpha", "2098-01-01T00:00:00Z", false),
+        in_progress("cb", "2", "Beta", "2099-01-01T00:00:00Z", true)],"gameEventDrops":[]}}}}),
+    )
+    .await;
+    op(
+        &server,
+        "ViewerDropsDashboard",
+        json!({"data":{"currentUser":{"dropCampaigns":null}}}),
+    )
+    .await;
+    let stream = |id: &str, game_id: &str, game: &str, login: &str, bid: &str, viewers: u32| {
+        json!({
+        "cursor": id, "node": {"id": bid, "viewersCount": viewers, "title": "t",
+        "game": {"id": game_id, "displayName": game, "slug": game.to_lowercase()},
+        "broadcaster": {"id": id, "login": login, "displayName": login}}})
+    };
+    Mock::given(method("POST"))
+        .and(path("/gql"))
+        .and(body_string_contains("systemFilters: [DROPS_ENABLED]"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"data":{"streams":{
+            "pageInfo":{"hasNextPage":false},"edges":[
+              stream("55", "1", "Alpha", "alpha_ch", "9001", 100),
+              stream("77", "2", "Beta", "beta_ch", "9002", 50)]}}})),
+        )
+        .mount(&server)
+        .await;
+    let campaign = |id: &str, game_id: &str, game: &str, end: &str| {
+        json!({"data":{"channel":{"viewerDropCampaigns":[{
+        "id": id, "name": format!("{game} Drops"), "game": {"id": game_id, "displayName": game, "slug": game.to_lowercase()},
+        "endAt": end, "timeBasedDrops":[{"id": format!("d{id}"), "name":"Pin","startAt":"2020-01-01T00:00:00Z",
+            "endAt": end, "requiredMinutesWatched": 60, "benefitEdges": []}]}]}}})
+    };
+    Mock::given(method("POST"))
+        .and(path("/gql"))
+        .and(body_string_contains("DropsHighlightService_AvailableDrops"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            campaign("ca", "1", "Alpha", "2098-01-01T00:00:00Z"), // ends first: tried first
+            campaign("cb", "2", "Beta", "2099-01-01T00:00:00Z")
+        ])))
+        .mount(&server)
+        .await;
+    op(
+        &server,
+        "VideoPlayerStreamInfoOverlayChannel",
+        json!({"data":{"user":null}}),
+    )
+    .await;
+    op(
+        &server,
+        "PlaybackAccessToken",
+        json!({"data":{"streamPlaybackAccessToken":{"value":"v","signature":"s"}}}),
+    )
+    .await;
+    // both channels earn: Twitch counts watching for unlinked accounts too
+    op(
+        &server,
+        "DropCurrentSessionContext",
+        json!({"data":{"currentUser":{"dropCurrentSession":
+        {"dropID":"dcb","currentMinutesWatched":3}}}}),
+    )
+    .await;
+    let addr = server.address();
+    for login in ["alpha_ch", "beta_ch"] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/channel/hls/{login}.m3u8")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(format!("#EXTM3U\nhttp://{addr}/low.m3u8\n")),
+            )
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/low.m3u8"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string(format!("#EXTM3U\nhttp://{addr}/seg1.ts\n")),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("HEAD"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+
+    FRESH.with(|f| f.set(true));
+    let mut rig = rig(&server, true);
+    FRESH.with(|f| f.set(false));
+
+    // starts on Alpha (a guess), then moves to Beta once the inventory says Alpha is not linked
+    let snap = until(&mut rig.handle, "moved on to the linked game", |s| {
+        s.watching.as_ref().is_some_and(|w| w.channel == "beta_ch")
+    })
+    .await;
+    assert!(
+        snap.skipped
+            .iter()
+            .any(|k| k.game == "Alpha" && k.reason == "not_linked"),
+        "{:?}",
+        snap.skipped
+    );
+    let beta = snap.campaigns.iter().find(|c| c.id == "cb").expect("beta");
+    assert!(beta.linked && beta.link_verified);
+    let links = rig.store.load_links();
+    assert_eq!(
+        links.get(&1).map(|r| r.linked),
+        Some(false),
+        "Alpha is remembered as not linked"
+    );
+    assert_eq!(
+        links.get(&2).map(|r| r.linked),
+        Some(true),
+        "Beta is remembered as linked"
+    );
     stop(rig).await;
 }

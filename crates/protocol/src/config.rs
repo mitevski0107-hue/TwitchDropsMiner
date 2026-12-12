@@ -62,7 +62,17 @@ pub struct ProtocolConfig {
     /// retires them one at a time.
     #[serde(default)]
     pub clients: BTreeMap<String, ClientProfile>,
+    /// Plain GraphQL documents for things Twitch has no persisted query for
+    /// us to call. Updatable like the hashes.
+    #[serde(default)]
+    pub raw_queries: BTreeMap<String, String>,
 }
+
+/// Live streams that have drops enabled, any game, 30 per page. Works for the
+/// Smart TV client, which gets no campaign list at all.
+pub const DROPS_STREAMS_QUERY: &str = "query($after: Cursor) { streams(first: 30, after: $after, \
+    options: {systemFilters: [DROPS_ENABLED]}) { pageInfo { hasNextPage } edges { cursor node { \
+    id viewersCount title game { id displayName slug } broadcaster { id login displayName } } } } }";
 
 const SMARTBOX_CLIENT_ID: &str = "ue6666qo983tsx6so1t0vnawi233wa";
 const SMARTBOX_USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 7.1; Smart Box C1) AppleWebKit/537.36 \
@@ -237,6 +247,10 @@ impl ProtocolConfig {
             gql_url: "https://gql.twitch.tv/gql".to_owned(),
             operations,
             clients,
+            raw_queries: BTreeMap::from([(
+                "DropsStreams".to_owned(),
+                DROPS_STREAMS_QUERY.to_owned(),
+            )]),
         }
         .with_client(ClientKind::default())
     }
@@ -266,6 +280,15 @@ impl ProtocolConfig {
                 .get(k.key())
                 .is_some_and(|p| p.client_id == self.client_id)
         })
+    }
+
+    /// Body for a plain GraphQL document stored in `raw_queries`.
+    pub fn raw_request(&self, key: &str, variables: Value) -> Result<Value, ProtocolError> {
+        let query = self
+            .raw_queries
+            .get(key)
+            .ok_or_else(|| ProtocolError::UnknownOperation(key.to_owned()))?;
+        Ok(json!({"query": query, "variables": variables}))
     }
 
     /// Builds the JSON body for one persisted query. `variables` are merged
