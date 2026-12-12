@@ -745,3 +745,49 @@ async fn switches_to_another_channel_when_the_first_goes_offline() {
     );
     stop(rig).await;
 }
+
+#[tokio::test]
+async fn pause_stops_watching_and_resume_continues() {
+    let server = MockServer::start().await;
+    mount_world(
+        &server,
+        json!({"currentMinutesWatched":30,"dropInstanceID":null,"isClaimed":false}),
+    )
+    .await;
+    Mock::given(method("HEAD"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let mut rig = rig(&server, true);
+    until(&mut rig.handle, "mining", |s| s.status == Status::Mining).await;
+
+    rig.handle
+        .commands
+        .send(Command::SetPaused(true))
+        .await
+        .expect("send");
+    let paused = until(&mut rig.handle, "paused", |s| {
+        s.paused && s.status == Status::Idle
+    })
+    .await;
+    assert!(paused.watching.is_none());
+    assert!(paused.reason.starts_with("Paused"), "{}", paused.reason);
+    tokio::time::sleep(Duration::from_millis(300)).await; // let a pulse in flight finish
+    let heads =
+        |reqs: &[wiremock::Request]| reqs.iter().filter(|r| r.method.as_str() == "HEAD").count();
+    let before = heads(&server.received_requests().await.unwrap_or_default());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let after = heads(&server.received_requests().await.unwrap_or_default());
+    assert_eq!(before, after, "no watch requests while paused");
+
+    rig.handle
+        .commands
+        .send(Command::SetPaused(false))
+        .await
+        .expect("send");
+    until(&mut rig.handle, "mining again", |s| {
+        !s.paused && s.status == Status::Mining
+    })
+    .await;
+    stop(rig).await;
+}

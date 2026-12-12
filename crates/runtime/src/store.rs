@@ -129,10 +129,10 @@ impl Store {
         let path = self.dir.join("settings.json");
         match read_json::<Settings>(&path) {
             Ok(Some(settings)) => settings,
-            Ok(None) => Settings::default(),
+            Ok(None) => Settings::first_run(),
             Err(_) => {
                 let _ = fs::rename(&path, self.dir.join("settings.corrupt.json"));
-                Settings::default()
+                Settings::first_run()
             }
         }
     }
@@ -206,8 +206,17 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = Store::open(dir.path()).expect("open");
         fs::write(dir.path().join("settings.json"), b"{not json").expect("write");
-        assert_eq!(store.load_settings(), Settings::default());
+        assert_eq!(store.load_settings(), Settings::first_run());
         assert!(dir.path().join("settings.corrupt.json").exists());
+    }
+
+    #[test]
+    fn a_new_install_mines_whatever_is_linked() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::open(dir.path()).expect("open");
+        let s = store.load_settings();
+        assert_eq!(s.mode, tdm_engine::PriorityMode::EndingSoonest);
+        assert!(s.priority.is_empty());
     }
 
     #[test]

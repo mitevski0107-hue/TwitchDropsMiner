@@ -1,0 +1,55 @@
+name: Release
+
+# Push a tag like v0.2.0 to publish downloads: a single tdm.exe for Windows,
+# plus binaries for macOS and Linux.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            file: target/release/tdm.exe
+            name: tdm-windows-x64.exe
+          - os: macos-latest
+            file: target/release/tdm
+            name: tdm-macos-arm64
+          - os: ubuntu-latest
+            file: target/release/tdm
+            name: tdm-linux-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+      - run: cargo build --release -p tdm
+      - name: Name the file
+        shell: bash
+        run: cp "${{ matrix.file }}" "${{ matrix.name }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ matrix.name }}
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Checksums
+        run: sha256sum tdm-* > SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            tdm-*
+            SHA256SUMS.txt
+          generate_release_notes: true

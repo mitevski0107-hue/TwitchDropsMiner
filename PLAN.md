@@ -1,6 +1,6 @@
 # Status (2026-12-11)
 
-Branch `rust-rewrite`. Phases 1 and 2 are built and unit/integration tested (102 tests, clippy clean with
+Branch `rust-rewrite`. Phases 1 and 2 are built and unit/integration tested (113 tests, clippy clean with
 `-D warnings`). **Phase 0, the live check on a real account, has not been done**: only the login
 code request was tried against Twitch. Run `tdm doctor --live 120` and compare with the Twitch inventory page.
 
@@ -24,7 +24,8 @@ code request was tried against Twitch. Run `tdm doctor --live 120` and compare w
 - Claim history is a JSONL file, not SQLite (SQLite needs a C compiler in the build).
 - The login token is stored in `session.json` (owner-only permissions on Unix, plain file on Windows), not the OS keyring.
 - Discord and Telegram notifications (claim, stall, login expired): **built** (webhook address restricted to discord.com; secrets never shown in the dashboard).
-- Tray icon, desktop notifications, i18n, multiple accounts, channel points: **not built**. `tdm run --open` opens the dashboard in your browser instead of a tray icon.
+- Tray app (single silent exe on Windows/macOS): **built**. Pause/resume, start with Windows, auto-login on first launch, single instance, log file. Windows tray verified running; macOS tray compiled in CI only.
+- Desktop toast notifications, i18n, multiple accounts, channel points: **not built**.
 - The third-party SunkwiBOT catalog fallback: **not built** (first-party discovery only).
 - Phase 3 soak test (7 days) and the schema-drift canary beyond `doctor`: **not done**.
 - Targets measured so far: release binary 7.6 MB, idle memory 8.4 MB working set (not logged in). No Python baseline was measured.

@@ -1,3 +1,6 @@
+// The release exe on Windows has no console window: it runs silently in the
+// tray. Commands typed in a terminal re-attach to it (see console.rs).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![cfg_attr(
     test,
     allow(
@@ -6,7 +9,17 @@
         clippy::field_reassign_with_default
     )
 )]
+
+mod autostart;
+mod console;
 mod doctor;
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+mod icon;
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+mod status;
+#[cfg(any(windows, target_os = "macos"))]
+mod tray;
+mod util;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -17,11 +30,15 @@ use tdm_protocol::{ClientKind, ProtocolConfig};
 use tdm_runtime::miner::Command;
 use tdm_runtime::{Endpoints, Miner, Store, Timing, Twitch, config_update, login};
 
+/// An unusual port, so it rarely collides with other local tools.
+const DEFAULT_LISTEN: &str = "127.0.0.1:47080";
+
 #[derive(Parser)]
 #[command(
     name = "tdm",
     version,
-    about = "Twitch Drops Miner: earns drops without watching video"
+    about = "Twitch Drops Miner: earns drops without watching video. \
+             Start it without arguments for the tray app."
 )]
 struct Cli {
     /// Where settings, login and claim history are kept.
@@ -53,10 +70,12 @@ impl From<Client> for ClientKind {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Mine drops and serve the dashboard (default).
+    /// Run in the system tray, silently (default on Windows and macOS).
+    Tray,
+    /// Mine and serve the dashboard in this terminal (default elsewhere).
     Run {
         /// Dashboard address. Anything but loopback needs TDM_PASSWORD.
-        #[arg(long, default_value = "127.0.0.1:8080")]
+        #[arg(long, default_value = DEFAULT_LISTEN)]
         listen: SocketAddr,
         /// Run without the dashboard.
         #[arg(long)]
@@ -67,14 +86,11 @@ enum Cmd {
     },
     /// Log in from the terminal with a device code.
     Login,
-    /// Exit 0 if a running dashboard answers (for Docker health checks).
-    Healthcheck {
-        #[arg(long, default_value = "http://127.0.0.1:8080/api/health")]
-        url: String,
+    /// Turn "start when I log in to Windows" on or off.
+    Autostart {
+        #[arg(value_enum)]
+        action: AutostartAction,
     },
-    /// Maintainer tools for signed protocol hotfixes.
-    #[command(subcommand)]
-    Config(ConfigCmd),
     /// Check that everything works against your real account.
     Doctor {
         /// Also mine for this many seconds and report progress.
@@ -84,6 +100,21 @@ enum Cmd {
         #[arg(long)]
         save_fixtures: Option<PathBuf>,
     },
+    /// Exit 0 if a running dashboard answers (for Docker health checks).
+    Healthcheck {
+        #[arg(long, default_value = "http://127.0.0.1:8080/api/health")]
+        url: String,
+    },
+    /// Maintainer tools for signed protocol hotfixes.
+    #[command(subcommand)]
+    Config(ConfigCmd),
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum AutostartAction {
+    On,
+    Off,
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -119,46 +150,67 @@ fn twitch(cli: &Cli) -> Result<Twitch, tdm_runtime::RuntimeError> {
     Twitch::new(config, Endpoints::default())
 }
 
-#[tokio::main]
-async fn main() -> std::process::ExitCode {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "tdm=info,tdm_runtime=info,tdm_server=info".into()),
-        )
-        .init();
-    let cli = Cli::parse();
-    match real_main(cli).await {
-        Ok(code) => code,
+/// Tray mode is the default where a tray exists; elsewhere `run`.
+fn wants_tray(cli: &Cli) -> bool {
+    match cli.command {
+        Some(Cmd::Tray) => true,
+        None => cfg!(any(windows, target_os = "macos")),
+        Some(_) => false,
+    }
+}
+
+fn main() -> std::process::ExitCode {
+    let cli = Cli::parse_from(args_with_console());
+    let tray_mode = wants_tray(&cli);
+    let dir = data_dir(&cli);
+    if tray_mode {
+        let _ = std::fs::create_dir_all(&dir);
+        util::init_file_logging(&dir);
+    } else {
+        util::init_console_logging();
+    }
+    let outcome = tokio::runtime::Runtime::new()
+        .map_err(|e| e.to_string())
+        .and_then(|rt| real_main(&rt, &cli, tray_mode));
+    match outcome {
+        Ok(()) => std::process::ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("error: {message}");
+            tracing::error!("{message}");
+            if !tray_mode {
+                eprintln!("error: {message}");
+            }
             std::process::ExitCode::FAILURE
         }
     }
 }
 
-async fn real_main(cli: Cli) -> Result<std::process::ExitCode, String> {
-    let store = Store::open(data_dir(&cli)).map_err(|e| e.to_string())?;
-    let t = twitch(&cli).map_err(|e| e.to_string())?;
+/// Re-attaches to the terminal before clap prints anything (help, errors).
+fn args_with_console() -> Vec<std::ffi::OsString> {
+    let args: Vec<_> = std::env::args_os().collect();
+    if args.len() > 1 {
+        console::attach_to_parent();
+    }
+    args
+}
+
+fn real_main(rt: &tokio::runtime::Runtime, cli: &Cli, tray_mode: bool) -> Result<(), String> {
+    let store = Store::open(data_dir(cli)).map_err(|e| e.to_string())?;
+    let t = twitch(cli).map_err(|e| e.to_string())?;
+    if tray_mode {
+        return run_tray(rt, &store, t);
+    }
     match &cli.command {
-        None => {
-            run(
-                &store,
-                t,
-                "127.0.0.1:8080".parse().map_err(|e| format!("{e}"))?,
-                false,
-                false,
-            )
-            .await
-        }
+        None => rt.block_on(run(&store, t, parse_listen()?, false, false)),
         Some(Cmd::Run {
             listen,
             headless,
             open,
-        }) => run(&store, t, *listen, *headless, *open).await,
-        Some(Cmd::Login) => terminal_login(&store, &t).await,
-        Some(Cmd::Config(sub)) => config_cmd(sub, &store, &t).await,
-        Some(Cmd::Healthcheck { url }) => {
+        }) => rt.block_on(run(&store, t, *listen, *headless, *open)),
+        Some(Cmd::Tray) => Err("the tray is not available on this system".into()),
+        Some(Cmd::Login) => rt.block_on(terminal_login(&store, &t)),
+        Some(Cmd::Autostart { action }) => autostart_cmd(*action),
+        Some(Cmd::Config(sub)) => rt.block_on(config_cmd(sub, &store, &t)),
+        Some(Cmd::Healthcheck { url }) => rt.block_on(async {
             let ok = t
                 .http()
                 .get(url)
@@ -170,13 +222,74 @@ async fn real_main(cli: Cli) -> Result<std::process::ExitCode, String> {
             } else {
                 Err("dashboard did not answer".into())
             }
-        }
+        }),
         Some(Cmd::Doctor {
             live,
             save_fixtures,
-        }) => doctor::run(&store, t, *live, save_fixtures.as_deref()).await,
+        }) => rt.block_on(doctor::run(&store, t, *live, save_fixtures.as_deref())),
     }
-    .map(|()| std::process::ExitCode::SUCCESS)
+}
+
+fn parse_listen() -> Result<SocketAddr, String> {
+    DEFAULT_LISTEN.parse().map_err(|e| format!("{e}"))
+}
+
+fn autostart_cmd(action: AutostartAction) -> Result<(), String> {
+    match action {
+        AutostartAction::On => autostart::set(true)?,
+        AutostartAction::Off => autostart::set(false)?,
+        AutostartAction::Status => {}
+    }
+    println!(
+        "start with Windows: {}",
+        if autostart::is_enabled() { "on" } else { "off" }
+    );
+    Ok(())
+}
+
+/// A second launch just opens the dashboard of the instance that is running.
+async fn already_running(t: &Twitch, listen: SocketAddr) -> bool {
+    t.http()
+        .get(format!("http://{listen}/api/health"))
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await
+        .is_ok_and(|r| r.status().is_success())
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn run_tray(rt: &tokio::runtime::Runtime, store: &Store, t: Twitch) -> Result<(), String> {
+    let listen = parse_listen()?;
+    let url = format!("http://{listen}");
+    if rt.block_on(already_running(&t, listen)) {
+        util::open_url(&url);
+        return Ok(());
+    }
+    let _guard = rt.enter();
+    start_config_updates(&t, store);
+    let (miner, handle) = Miner::new(t, store.clone(), Timing::default(), true);
+    let miner_task = rt.spawn(miner.run());
+    let server_handle = handle.clone();
+    rt.spawn(async move {
+        let config = tdm_server::Config {
+            password: None, // loopback only: the server refuses anything else without one
+        };
+        if let Err(e) = tdm_server::serve(server_handle, listen, config).await {
+            tracing::error!("dashboard could not start: {e}");
+        }
+    });
+    tray::run(
+        rt.handle(),
+        handle,
+        url,
+        store.dir().to_path_buf(),
+        miner_task,
+    )
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn run_tray(_rt: &tokio::runtime::Runtime, _store: &Store, _t: Twitch) -> Result<(), String> {
+    Err("the tray is not available on this system".into())
 }
 
 async fn run(
@@ -206,7 +319,7 @@ async fn run(
     if !headless {
         eprintln!("dashboard:   http://{listen}");
         if open {
-            open_in_browser(&format!("http://{listen}"));
+            util::open_url(&format!("http://{listen}"));
         }
     }
 
@@ -317,25 +430,10 @@ async fn config_cmd(sub: &ConfigCmd, store: &Store, t: &Twitch) -> Result<(), St
             {
                 config_update::Outcome::UpToDate => println!("already up to date"),
                 config_update::Outcome::Updated { from, to } => {
-                    println!("updated: revision {from} -> {to}")
+                    println!("updated: revision {from} -> {to}");
                 }
             }
         }
     }
     Ok(())
-}
-
-/// Best effort: a missing browser must not stop the miner.
-fn open_in_browser(url: &str) {
-    #[cfg(windows)]
-    let spawned = std::process::Command::new("cmd")
-        .args(["/C", "start", "", url])
-        .spawn();
-    #[cfg(target_os = "macos")]
-    let spawned = std::process::Command::new("open").arg(url).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let spawned = std::process::Command::new("xdg-open").arg(url).spawn();
-    if let Err(e) = spawned {
-        tracing::warn!("could not open a browser: {e}");
-    }
 }

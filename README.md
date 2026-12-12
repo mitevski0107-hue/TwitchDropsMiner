@@ -4,22 +4,31 @@ Earns timed Twitch drops without playing video. A Rust rewrite of
 [DevilXD/TwitchDropsMiner](https://github.com/DevilXD/TwitchDropsMiner) (MIT), with a local web
 dashboard instead of a Tk window. The original Python app is kept in [`python-legacy/`](python-legacy).
 
-> **Status: built and unit-tested, not yet proven against a live account.** All 102 tests run against
+> **Status: built and unit-tested, not yet proven against a live account.** All 113 tests run against
 > recorded-shape fixtures and a mock Twitch. Run `tdm doctor` on your own account first (below).
 > Twitch changes its API often and its Terms of Service restrict automation: use it at your own risk,
 > and expect it to break now and then.
 
-## Quick start
+## Quick start (Windows)
 
-```powershell
-cargo build --release -p tdm
-./target/release/tdm run          # dashboard on http://127.0.0.1:8080
-```
+1. Download `tdm.exe` (one file, no installer) and double-click it. Nothing appears on screen: it
+   lives in the **system tray** (click the `^` next to the clock if you don't see the purple icon).
+2. First start only: your browser opens Twitch's activation page by itself. Type the code shown there
+   (it is also on the dashboard and in the icon's tooltip). No password goes through this app.
+3. That's it. By default it mines every game your account is linked to, ending-soonest first. To pick
+   games, left-click the tray icon (opens the dashboard) and press a suggested game.
 
-1. Open the dashboard, press **Log in with Twitch**, type the shown code at twitch.tv/activate.
-   (No password goes through this app.) Terminal alternative: `tdm login`.
-2. Add games to the **priority list**, press **Save**.
-3. Link your Twitch account to those games on <https://www.twitch.tv/drops/campaigns>.
+Link your Twitch account to games at <https://www.twitch.tv/drops/campaigns>; unlinked games earn nothing.
+
+**Tray menu:** status line, Open dashboard, Pause/Resume mining, Reload campaigns, *Start with Windows*,
+Open data folder, Quit. Left-click the icon to open the dashboard. Launching `tdm.exe` a second time
+just opens the dashboard of the running one. Everything is logged to `tdm.log` in the data folder.
+
+Windows may show a SmartScreen warning because the exe is not code-signed (signing needs a paid certificate):
+choose *More info* then *Run anyway*.
+
+From source (any OS): `cargo build --release -p tdm`, then `tdm` (tray on Windows/macOS) or
+`tdm run --open` (terminal plus dashboard on <http://127.0.0.1:47080>).
 
 **Check it works before trusting it:**
 
@@ -48,7 +57,9 @@ mines for 120 seconds and reports the minutes. Compare them with <https://www.tw
 
 | Command | Does |
 |---|---|
-| `tdm run [--listen ADDR] [--headless] [--open]` | Mine and serve the dashboard (default) |
+| `tdm` | Silent tray app (Windows, macOS) |
+| `tdm run [--listen ADDR] [--headless] [--open]` | Mine and serve the dashboard in a terminal |
+| `tdm autostart on/off/status` | Start with Windows |
 | `tdm login` | Log in from the terminal |
 | `tdm doctor [--live SECS] [--save-fixtures DIR]` | Live checks against your account |
 | `tdm config dump / keygen / sign / check` | Maintainer tools for signed hotfixes |
@@ -66,7 +77,7 @@ crates/protocol   typed Twitch models: GQL operations, parsers, PubSub frames, H
 crates/engine     mining policy: eligibility, ranking, channel choice, claims, stall detection (no I/O)
 crates/runtime    HTTP/GQL with retries, device-code login, watching, PubSub, miner loop, storage, signed config
 crates/server     axum API + WebSocket + embedded dashboard
-crates/app        the `tdm` binary
+crates/app        the `tdm` binary: tray, CLI, doctor
 python-legacy/    the upstream Python app, untouched
 ```
 

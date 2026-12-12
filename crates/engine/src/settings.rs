@@ -32,6 +32,16 @@ pub(crate) fn norm(name: &str) -> String {
 }
 
 impl Settings {
+    /// What a brand new install starts with: mine whatever is linked, ending
+    /// soonest first. (`default()` stays "priority only" for people who
+    /// saved an empty list on purpose.)
+    pub fn first_run() -> Self {
+        Self {
+            mode: PriorityMode::EndingSoonest,
+            ..Self::default()
+        }
+    }
+
     pub fn is_excluded(&self, game: &str) -> bool {
         let g = norm(game);
         self.exclude.iter().any(|e| norm(e) == g)

@@ -111,10 +111,12 @@ pub struct Snapshot {
     pub log: Vec<LogLine>,
     pub refreshed_at: Option<DateTime<Utc>>,
     pub notifications: NotifyStatus,
+    pub paused: bool,
 }
 
 #[derive(Debug, Clone)]
 pub enum Command {
+    SetPaused(bool),
     SetNotifications(NotifyConfig),
     TestNotification,
     Reload,
@@ -163,6 +165,7 @@ pub struct Miner {
     notifier: Option<Notifier>,
     telegram_base: Option<String>,
     stall_notified: bool,
+    paused: bool,
 }
 
 async fn next_event(rx: &mut Option<mpsc::Receiver<Incoming>>) -> Option<Incoming> {
@@ -212,6 +215,7 @@ impl Miner {
             notifier: None,
             telegram_base: None,
             stall_notified: false,
+            paused: false,
         };
         (
             miner,
@@ -423,6 +427,11 @@ impl Miner {
                 self.interrupt = true;
             }
             Command::StartLogin => self.want_login = true,
+            Command::SetPaused(paused) => {
+                self.paused = paused;
+                self.log("info", if paused { "Paused" } else { "Resumed" });
+                self.interrupt = true;
+            }
             Command::SetNotifications(config) => match config.validated() {
                 Ok(config) => {
                     if let Err(e) = self.store.save_notify(&config) {
@@ -576,13 +585,17 @@ impl Miner {
 
     fn decide(&mut self) {
         let current = self.choice.as_ref().map(|c| c.channel_id);
-        let next = choose(
-            &self.campaigns,
-            &self.candidates,
-            &self.settings,
-            current,
-            Utc::now(),
-        );
+        let next = if self.paused {
+            None
+        } else {
+            choose(
+                &self.campaigns,
+                &self.candidates,
+                &self.settings,
+                current,
+                Utc::now(),
+            )
+        };
         let same = match (&self.choice, &next) {
             (Some(a), Some(b)) => a.channel_id == b.channel_id,
             (None, None) => true,
@@ -609,7 +622,9 @@ impl Miner {
                 self.stall.reset(now);
             }
             None => {
-                self.log("info", "Nothing to watch right now");
+                if !self.paused {
+                    self.log("info", "Nothing to watch right now");
+                }
                 self.watcher = None;
             }
         }
@@ -1045,6 +1060,8 @@ impl Miner {
                 || "Not logged in. Start the login to get a code.".to_owned(),
                 |p| format!("Enter code {} at {}", p.user_code, p.url),
             )
+        } else if self.paused {
+            "Paused. Choose Resume in the tray menu or the dashboard to continue.".to_owned()
         } else {
             explain(
                 &self.campaigns,
@@ -1079,6 +1096,7 @@ impl Miner {
             log: self.log.iter().cloned().collect(),
             refreshed_at: self.refreshed_at,
             notifications: self.notify_config.status(),
+            paused: self.paused,
         };
         self.snap_tx.send_replace(snapshot);
     }

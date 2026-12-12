@@ -17,5 +17,22 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "signal",
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
-[lints]
-workspace = true
+# Same rules as the workspace, except `unsafe` is allowed in one small module
+# (console.rs: re-attaching to the parent terminal in the windowless exe).
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tao = "0.38.0"
+tray-icon = "0.28.0"
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_System_Console", "Win32_Foundation"] }
+winreg = "0.56.0"
+
+[dev-dependencies]
+tempfile = "3.27.0"
