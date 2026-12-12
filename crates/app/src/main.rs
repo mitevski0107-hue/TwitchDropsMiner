@@ -248,6 +248,7 @@ fn autostart_cmd(action: AutostartAction) -> Result<(), String> {
 }
 
 /// A second launch just opens the dashboard of the instance that is running.
+#[cfg(any(windows, target_os = "macos"))]
 async fn already_running(t: &Twitch, listen: SocketAddr) -> bool {
     t.http()
         .get(format!("http://{listen}/api/health"))
