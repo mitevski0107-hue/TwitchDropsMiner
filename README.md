@@ -4,7 +4,7 @@ Earns timed Twitch drops without playing video. A Rust rewrite of
 [DevilXD/TwitchDropsMiner](https://github.com/DevilXD/TwitchDropsMiner) (MIT), with a local web
 dashboard instead of a Tk window. The original Python app is kept in [`python-legacy/`](python-legacy).
 
-> **Status: built and unit-tested, not yet proven against a live account.** All 123 tests run against
+> **Status: built and unit-tested, not yet proven against a live account.** All 133 tests run against
 > recorded-shape fixtures and a mock Twitch. Run `tdm doctor` on your own account first (below).
 > Twitch changes its API often and its Terms of Service restrict automation: use it at your own risk,
 > and expect it to break now and then.
@@ -32,6 +32,11 @@ Link your Twitch account to games at <https://www.twitch.tv/drops/campaigns>; un
 **Tray menu:** status line, Open dashboard, Pause/Resume mining, Reload campaigns, *Start with Windows*,
 Open data folder, Quit. Left-click the icon to open the dashboard. Launching `tdm.exe` a second time
 just opens the dashboard of the running one. Everything is logged to `tdm.log`.
+
+**Updates:** the app checks GitHub for a newer release twice a day. When one exists the dashboard shows a banner
+and the tray menu offers *Update to vX.Y.Z*: it downloads the file for your system, checks its SHA-256 against the
+release's `SHA256SUMS.txt`, swaps the exe and restarts. Turn on *Install new versions automatically* in Settings
+to skip the click. `tdm update` does the same from a terminal; `TDM_NO_UPDATE_CHECK=1` turns checking off.
 
 Windows may show a SmartScreen warning because the exe is not code-signed (signing needs a paid certificate):
 choose *More info* then *Run anyway*.
@@ -69,6 +74,7 @@ mines for 120 seconds and reports the minutes. Compare them with <https://www.tw
 | `tdm` | Silent tray app (Windows, macOS) |
 | `tdm run [--listen ADDR] [--headless] [--open]` | Mine and serve the dashboard in a terminal |
 | `tdm autostart on/off/status` | Start with Windows |
+| `tdm update [--check-only]` | Install the newest GitHub release |
 | `tdm login` | Log in from the terminal |
 | `tdm doctor [--live SECS] [--save-fixtures DIR]` | Live checks against your account |
 | `tdm config dump / keygen / sign / check` | Maintainer tools for signed hotfixes |

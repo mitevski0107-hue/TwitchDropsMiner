@@ -4,9 +4,12 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use std::sync::Arc;
 use tao::event::{Event, StartCause};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+
 use tdm_runtime::miner::{Command, MinerHandle, Status};
+use tdm_runtime::update::{UpdateState, UpdateStatus, Updater};
 use tokio::task::JoinHandle;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -18,6 +21,7 @@ enum UserEvent {
     Menu(MenuEvent),
     Tray(TrayIconEvent),
     Status(TrayStatus),
+    Update(UpdateStatus),
 }
 
 fn make_icon(state: IconState) -> Result<Icon, String> {
@@ -76,6 +80,7 @@ pub fn run(
     dashboard_url: String,
     data_dir: PathBuf,
     miner_task: JoinHandle<()>,
+    updater: Arc<Updater>,
 ) -> Result<(), String> {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
 
@@ -88,11 +93,28 @@ pub fn run(
         let _ = proxy.send_event(UserEvent::Menu(e));
     })));
     spawn_watcher(rt, handle.clone(), event_loop.create_proxy());
+    {
+        let proxy = event_loop.create_proxy();
+        let mut changes = updater.subscribe();
+        rt.spawn(async move {
+            loop {
+                let status = changes.borrow_and_update().clone();
+                if proxy.send_event(UserEvent::Update(status)).is_err() {
+                    return;
+                }
+                if changes.changed().await.is_err() {
+                    return;
+                }
+            }
+        });
+    }
 
     let status_item = MenuItem::new("Starting...", false, None);
     let open_item = MenuItem::new("Open dashboard", true, None);
     let pause_item = MenuItem::new("Pause mining", true, None);
     let reload_item = MenuItem::new("Reload campaigns", true, None);
+    let update_item = MenuItem::new("Check for updates", true, None);
+    let mut update_status = updater.status();
     let autostart_item =
         CheckMenuItem::new("Start with Windows", true, autostart::is_enabled(), None);
     let folder_item = MenuItem::new("Open data folder", true, None);
@@ -105,6 +127,7 @@ pub fn run(
         &pause_item,
         &reload_item,
         &PredefinedMenuItem::separator(),
+        &update_item,
         &autostart_item,
         &folder_item,
         &PredefinedMenuItem::separator(),
@@ -162,6 +185,20 @@ pub fn run(
                 }
                 current = status;
             }
+            Event::UserEvent(UserEvent::Update(status)) => {
+                let label = match (&status.state, status.available, &status.latest) {
+                    (UpdateState::Checking, _, _) => "Checking for updates...".to_owned(),
+                    (UpdateState::Downloading, _, _) => "Updating...".to_owned(),
+                    (_, true, Some(latest)) => format!("Update to {latest} (restarts the app)"),
+                    _ => "Check for updates".to_owned(),
+                };
+                update_item.set_text(label);
+                update_item.set_enabled(!matches!(
+                    status.state,
+                    UpdateState::Checking | UpdateState::Downloading
+                ));
+                update_status = status;
+            }
             Event::UserEvent(UserEvent::Tray(TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
@@ -174,6 +211,20 @@ pub fn run(
                     let _ = handle
                         .commands
                         .try_send(Command::SetPaused(!current.paused));
+                } else if event.id == update_item.id() {
+                    let updater = updater.clone();
+                    if update_status.available && update_status.supported {
+                        let commands = handle.commands.clone();
+                        rt.spawn(async move {
+                            if let Err(e) = updater.install_and_restart(&commands).await {
+                                tracing::warn!("update failed: {e}");
+                            }
+                        });
+                    } else {
+                        rt.spawn(async move {
+                            let _ = updater.check().await;
+                        });
+                    }
                 } else if event.id == reload_item.id() {
                     let _ = handle.commands.try_send(Command::Reload);
                 } else if event.id == autostart_item.id() {

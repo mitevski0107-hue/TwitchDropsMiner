@@ -15,10 +15,12 @@ pub mod miner;
 pub mod net;
 pub mod notify;
 pub mod pubsub;
+pub mod scan;
 pub mod store;
+pub mod update;
 pub mod watch;
 
 pub use error::RuntimeError;
 pub use miner::{Command, Miner, MinerHandle, Snapshot, Timing};
 pub use net::{Endpoints, Twitch};
-pub use store::{LinkRecord, Session, Store};
+pub use store::{AppPrefs, LinkRecord, Session, Store};

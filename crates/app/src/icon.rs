@@ -1,5 +1,5 @@
-//! The tray icon, drawn in code so the exe needs no image files: a purple
-//! disc with a status dot in the corner.
+//! The tray icon: the app icon with a status dot in the corner. The base
+//! image is baked into the exe.
 
 use crate::status::IconState;
 
@@ -35,25 +35,24 @@ fn blend(px: &mut [u8; 4], rgb: [u8; 3], coverage: f32) {
     px[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
 }
 
-/// RGBA pixels, `SIZE` x `SIZE`.
+/// The app icon at 32x32, straight RGBA, made from assets/icon-512.png.
+const BASE: &[u8] = include_bytes!("../assets/tray-32.rgba");
+
+/// RGBA pixels, `SIZE` x `SIZE`: the app icon with a status dot in the corner.
 pub fn render(state: IconState) -> Vec<u8> {
-    let mut out = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    let mut out = BASE.to_vec();
+    if out.len() != (SIZE * SIZE * 4) as usize {
+        return out; // asset has the wrong size: still show something
+    }
     for y in 0..SIZE {
         for x in 0..SIZE {
             let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-            let mut px = [0u8; 4];
-            blend(&mut px, [145, 70, 255], disc(fx, fy, 15.5, 15.5, 15.0));
-            // a white "drop" mark
-            blend(&mut px, [255, 255, 255], disc(fx, fy, 14.0, 17.0, 5.5));
-            blend(
-                &mut px,
-                [255, 255, 255],
-                disc(fx, fy, 14.0, 9.5, 2.2) * f32::from(fy < 12.0),
-            );
-            // status dot with a white ring so it reads on any taskbar colour
-            blend(&mut px, [255, 255, 255], disc(fx, fy, 24.0, 24.0, 7.5));
-            blend(&mut px, dot_color(state), disc(fx, fy, 24.0, 24.0, 6.0));
-            out.extend_from_slice(&px);
+            let i = ((y * SIZE + x) * 4) as usize;
+            let mut px = [out[i], out[i + 1], out[i + 2], out[i + 3]];
+            // status dot with a dark ring so it reads on the white outline and any taskbar
+            blend(&mut px, [20, 20, 24], disc(fx, fy, 24.5, 24.5, 8.0));
+            blend(&mut px, dot_color(state), disc(fx, fy, 24.5, 24.5, 6.2));
+            out[i..i + 4].copy_from_slice(&px);
         }
     }
     out
@@ -72,8 +71,11 @@ mod tests {
     fn has_the_right_size_and_a_transparent_corner() {
         let icon = render(IconState::Idle);
         assert_eq!(icon.len(), (SIZE * SIZE * 4) as usize);
-        assert_eq!(pixel(&icon, 0, 0)[3], 0, "corner is transparent");
-        assert_eq!(pixel(&icon, 5, 16)[3], 255, "disc is opaque");
+        assert!(
+            pixel(&icon, 0, 0)[3] < 10,
+            "the rounded corner is see-through"
+        );
+        assert_eq!(pixel(&icon, 16, 3)[3], 255, "the icon itself is opaque");
     }
 
     #[test]

@@ -6,11 +6,9 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use serde_json::{Value, json};
-use tdm_engine::{
-    Candidate, Choice, Health, Settings, StallDetector, choose, claimable, explain, ranked,
-};
-use tdm_protocol::models::{AclChannel, Campaign, Game, Stream};
+use serde_json::json;
+use tdm_engine::{Candidate, Choice, Health, Settings, StallDetector, choose, claimable, explain};
+use tdm_protocol::models::{Campaign, Game};
 use tdm_protocol::pubsub::{self as wire, Event};
 use tdm_protocol::{ClientKind, parse};
 use tokio::sync::{mpsc, watch};
@@ -21,17 +19,15 @@ use crate::login;
 use crate::net::Twitch;
 use crate::notify::{Notifier, NotifyConfig, NotifyStatus};
 use crate::pubsub::{Incoming, Options as PubSubOptions, PubSub};
+use crate::scan::{self, ScanEvent, ScanInput, ScanOutput};
 use crate::store::{ClaimRecord, LinkRecord, Store};
 use crate::watch::{Pulse, Watcher};
 
 const LOG_LINES: usize = 200;
-const MAX_SCAN_GAMES: usize = 12;
-const MAX_SCAN_PAGES: usize = 10;
 const BAD_CHANNEL_FOR: Duration = Duration::from_secs(30 * 60);
 const SKIP_CAMPAIGN_FOR: Duration = Duration::from_secs(6 * 3600);
 /// A game that showed no progress is tried again after this long.
 const UNLINKED_RETRY: chrono::Duration = chrono::Duration::hours(6);
-const CHANNELS_PER_GAME: usize = 3;
 const MAX_TOPICS: usize = 190;
 
 #[derive(Debug, Clone)]
@@ -68,7 +64,7 @@ impl Default for Timing {
             progress_delay: Duration::from_secs(15),
             refresh_interval: Duration::from_secs(3600),
             idle_retry: Duration::from_secs(60),
-            idle_rescan: Duration::from_secs(300),
+            idle_rescan: Duration::from_secs(600),
             stall_after: Duration::from_secs(300),
             no_progress_after: Duration::from_secs(240),
             link_check_after: Duration::from_secs(45),
@@ -147,6 +143,7 @@ pub struct Snapshot {
     pub paused: bool,
     /// True while campaigns and channels are being looked up.
     pub scanning: bool,
+    pub scan_note: String,
     pub scan: ScanInfo,
     pub skipped: Vec<SkippedCampaign>,
 }
@@ -203,7 +200,11 @@ pub struct Miner {
     telegram_base: Option<String>,
     stall_notified: bool,
     paused: bool,
-    scanning: bool,
+    scan_task: Option<tokio::task::JoinHandle<()>>,
+    scan_rx: Option<mpsc::UnboundedReceiver<ScanEvent>>,
+    scan_full: bool,
+    scan_note: String,
+    light_due: Option<Instant>,
     scan: ScanInfo,
     bad_channels: HashMap<u64, Instant>,
     strikes: HashMap<String, u32>,
@@ -213,6 +214,13 @@ pub struct Miner {
     links: HashMap<u64, LinkRecord>,
     /// Campaigns whose link status was already scheduled for checking.
     link_checks: HashSet<String>,
+}
+
+async fn next_scan_event(rx: &mut Option<mpsc::UnboundedReceiver<ScanEvent>>) -> Option<ScanEvent> {
+    match rx {
+        Some(r) => r.recv().await,
+        None => std::future::pending().await,
+    }
 }
 
 async fn next_event(rx: &mut Option<mpsc::Receiver<Incoming>>) -> Option<Incoming> {
@@ -263,7 +271,11 @@ impl Miner {
             telegram_base: None,
             stall_notified: false,
             paused: false,
-            scanning: false,
+            scan_task: None,
+            scan_rx: None,
+            scan_full: false,
+            scan_note: String::new(),
+            light_due: None,
             scan: ScanInfo::default(),
             bad_channels: HashMap::new(),
             strikes: HashMap::new(),
@@ -457,10 +469,12 @@ impl Miner {
 
     async fn cycle(&mut self) {
         if Instant::now() >= self.refresh_due {
-            self.refresh().await;
-            if self.twitch.session().is_none() || self.auth_failed {
-                return;
-            }
+            self.start_full_scan();
+        } else if self.light_due.is_some_and(|d| Instant::now() >= d) {
+            self.start_light_scan();
+        }
+        if self.twitch.session().is_none() || self.auth_failed {
+            return;
         }
         self.decide();
         self.claim_ready().await;
@@ -543,6 +557,10 @@ impl Miner {
             self.log("warn", format!("could not remove saved login: {e}"));
         }
         self.twitch.set_session(None);
+        if let Some(task) = self.scan_task.take() {
+            task.abort();
+        }
+        self.scan_rx = None;
         self.stop_pubsub();
         self.watcher = None;
         self.choice = None;
@@ -571,6 +589,10 @@ impl Miner {
             }
             tokio::select! {
                 () = tokio::time::sleep_until(deadline) => return,
+                scan_event = next_scan_event(&mut self.scan_rx) => match scan_event {
+                    Some(ev) => self.on_scan_event(ev),
+                    None => self.scan_rx = None,
+                },
                 event = next_event(&mut self.pubsub_rx) => match event {
                     Some(event) => self.on_pubsub(event),
                     None => self.pubsub_rx = None,
@@ -641,7 +663,7 @@ impl Miner {
         self.stall.observe(drop_id, minutes, now);
         if complete_without_claim {
             // the claim id only appears in the inventory (or a PubSub claim event)
-            self.refresh_due = Instant::now() + Duration::from_secs(5).min(self.timing.idle_retry);
+            self.light_soon(Duration::from_secs(5).min(self.timing.idle_retry));
         }
     }
 
@@ -730,10 +752,7 @@ impl Miner {
         if unverified && self.link_checks.insert(choice.campaign_id) {
             // Twitch's inventory now lists this campaign and says whether the
             // account is linked to its game: read it soon.
-            let soon = Instant::now() + self.timing.link_check_after;
-            if soon < self.refresh_due {
-                self.refresh_due = soon;
-            }
+            self.light_soon(self.timing.link_check_after);
         }
     }
 
@@ -880,7 +899,7 @@ impl Miner {
                 self.log("warn", format!("could not record claim: {e}"));
             }
             // next drop of the campaign may have just become available
-            self.refresh_due = Instant::now() + Duration::from_secs(4).min(self.timing.idle_retry);
+            self.light_soon(Duration::from_secs(4).min(self.timing.idle_retry));
         }
     }
 
@@ -937,307 +956,102 @@ impl Miner {
         }
     }
 
-    // ------------------------------------------------------------- refresh
+    // ---------------------------------------------------------------- scans
 
-    async fn refresh(&mut self) {
-        self.log("info", "Refreshing campaigns");
-        self.scanning = true;
-        self.publish();
-        let result = self.fetch_state().await;
-        self.scanning = false;
-        match result {
-            Ok((campaigns, candidates)) => {
-                let games: HashSet<u64> = candidates
-                    .iter()
-                    .filter_map(|c| c.stream.game.as_ref().map(|g| g.id))
-                    .collect();
-                self.scan = ScanInfo {
-                    channels: candidates.len(),
-                    games: games.len(),
-                    campaigns: campaigns.len(),
-                };
-                self.campaigns = campaigns;
-                self.candidates = candidates;
-                self.learn_links();
-                self.refreshed_at = Some(Utc::now());
-                self.last_error = None;
-                self.refresh_due = Instant::now() + self.timing.refresh_interval;
-                self.update_topics();
-            }
-            Err(e) => {
-                self.on_error("refresh", e);
-                self.refresh_due = Instant::now() + self.timing.idle_retry;
+    /// Starts a full scan in the background (restarting one that runs).
+    fn start_full_scan(&mut self) {
+        let Some(session) = self.twitch.session() else {
+            return;
+        };
+        if let Some(task) = self.scan_task.take() {
+            task.abort();
+        }
+        self.log("info", "Looking for campaigns");
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.scan_rx = Some(rx);
+        self.scan_note = "Starting…".to_owned();
+        let input = ScanInput {
+            user_id: session.user_id,
+            settings: self.settings.clone(),
+            remembered: self.remembered_links(),
+            slugs: self.slugs.clone(),
+        };
+        self.scan_task = Some(tokio::spawn(scan::run_full(self.twitch.clone(), input, tx)));
+        self.scan_full = true;
+        // the next full scan is scheduled when this one is done
+        self.refresh_due = Instant::now() + Duration::from_secs(24 * 3600);
+        self.light_due = None;
+    }
+
+    /// Starts a cheap inventory-only scan unless a scan is already running.
+    fn start_light_scan(&mut self) {
+        if self.scan_task.is_some() || self.twitch.session().is_none() {
+            return;
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.scan_rx = Some(rx);
+        self.scan_full = false;
+        self.light_due = None;
+        self.scan_task = Some(tokio::spawn(scan::run_light(
+            self.twitch.clone(),
+            self.campaigns.clone(),
+            self.slugs.clone(),
+            tx,
+        )));
+    }
+
+    fn light_soon(&mut self, after: Duration) {
+        let at = Instant::now() + after;
+        if self.light_due.is_none_or(|d| at < d) {
+            self.light_due = Some(at);
+        }
+    }
+
+    fn on_scan_event(&mut self, event: ScanEvent) {
+        match event {
+            ScanEvent::Log(level, text) => self.log(level, text),
+            ScanEvent::Note(note) => self.scan_note = note,
+            ScanEvent::Done(result) => {
+                self.scan_task = None;
+                self.scan_rx = None;
+                let full = self.scan_full;
+                match result {
+                    Ok(out) => self.apply_scan(out, full),
+                    Err(e) => {
+                        self.on_error("refresh", e);
+                        self.refresh_due = Instant::now() + self.timing.idle_retry;
+                    }
+                }
+                self.interrupt = true;
             }
         }
     }
 
-    async fn fetch_state(&mut self) -> Result<(Vec<Campaign>, Vec<Candidate>), RuntimeError> {
-        let user_id = self
-            .twitch
-            .session()
-            .ok_or(RuntimeError::NotLoggedIn)?
-            .user_id;
-        let inventory = parse::inventory(&self.twitch.op("Inventory", json!({})).await?)?;
-        let mut known = match self.fetch_dashboard(user_id).await {
-            Ok(list) => list,
-            Err(RuntimeError::NotLoggedIn) => return Err(RuntimeError::NotLoggedIn),
-            Err(e) => {
-                self.log(
-                    "warn",
-                    format!("campaign list unavailable ({e}); using channel discovery"),
-                );
-                Vec::new()
-            }
-        };
-        let mut campaigns = parse::merge(known.clone(), &inventory);
-
-        let games = self.games_to_scan(&campaigns).await?;
-        let mut streams: Vec<Stream> = Vec::new();
-        for game in &games {
-            let Some(slug) = &game.slug else { continue };
-            let vars = json!({"slug": slug, "limit": 30, "options": {
-                "includeRestricted": ["SUB_ONLY_LIVE"], "systemFilters": ["DROPS_ENABLED"]}});
-            match self.twitch.op("GameDirectory", vars).await {
-                Ok(v) => streams.extend(parse::directory(&v, true)?),
-                Err(RuntimeError::NotLoggedIn) => return Err(RuntimeError::NotLoggedIn),
-                Err(e) => self.log("warn", format!("directory for {} failed: {e}", game.name)),
-            }
+    fn apply_scan(&mut self, out: ScanOutput, full: bool) {
+        self.slugs = out.slugs;
+        self.campaigns = out.campaigns;
+        if let Some(candidates) = out.candidates {
+            let games: HashSet<u64> = candidates
+                .iter()
+                .filter_map(|c| c.stream.game.as_ref().map(|g| g.id))
+                .collect();
+            self.scan.channels = candidates.len();
+            self.scan.games = games.len();
+            self.candidates = candidates;
+            self.update_topics();
         }
-
-        if known.is_empty() {
-            // Twitch gave this login no campaign list: look at every live
-            // channel that has drops enabled and ask each game's channels.
-            streams.extend(self.scan_live_streams().await?);
-        }
-
-        let discovered = self.discover(&streams, &campaigns).await?;
-        if !discovered.is_empty() {
+        self.scan.campaigns = self.campaigns.len();
+        self.learn_links();
+        self.refreshed_at = Some(Utc::now());
+        self.last_error = None;
+        if full {
+            self.refresh_due = Instant::now() + self.timing.refresh_interval;
+            let (c, g, ch) = (self.scan.campaigns, self.scan.games, self.scan.channels);
             self.log(
                 "info",
-                format!(
-                    "Discovered {} campaign(s) through live channels",
-                    discovered.len()
-                ),
-            );
-            known.extend(discovered);
-            campaigns = parse::merge(known, &inventory);
-        }
-
-        let mut candidates: Vec<Candidate> = streams
-            .into_iter()
-            .map(|stream| Candidate { stream })
-            .collect();
-        candidates.extend(self.acl_candidates(&campaigns).await?);
-        let mut seen = HashSet::new();
-        candidates.retain(|c| seen.insert(c.stream.channel_id));
-        Ok((campaigns, candidates))
-    }
-
-    async fn fetch_dashboard(&mut self, user_id: u64) -> Result<Vec<Campaign>, RuntimeError> {
-        let ids = parse::dashboard_ids(&self.twitch.op("Campaigns", json!({})).await?)?;
-        let config = self.twitch.config();
-        let mut out = Vec::new();
-        for chunk in ids.chunks(20) {
-            let bodies = chunk
-                .iter()
-                .map(|id| {
-                    config.request(
-                        "CampaignDetails",
-                        json!({
-                    "channelLogin": user_id.to_string(), "dropID": id}),
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let response = self.twitch.gql(&Value::Array(bodies)).await?;
-            let items = response
-                .as_array()
-                .ok_or_else(|| RuntimeError::Gql("batch answer was not a list".into()))?;
-            for item in items {
-                if let Some(campaign) = parse::campaign_details(item)? {
-                    out.push(campaign);
-                }
-            }
-        }
-        Ok(out)
-    }
-
-    /// Games whose live channels are worth listing, with their slugs.
-    async fn games_to_scan(&mut self, campaigns: &[Campaign]) -> Result<Vec<Game>, RuntimeError> {
-        let mut names: Vec<String> = self.settings.priority.clone();
-        if self.settings.mode != tdm_engine::PriorityMode::PriorityOnly {
-            names.extend(
-                campaigns
-                    .iter()
-                    .filter(|c| c.linked || self.settings.mine_unlinked)
-                    .map(|c| c.game.name.clone()),
+                format!("Found {c} campaign(s) in {g} game(s) across {ch} live channels"),
             );
         }
-        let mut seen = HashSet::new();
-        names.retain(|n| !self.settings.is_excluded(n) && seen.insert(n.trim().to_lowercase()));
-        names.truncate(MAX_SCAN_GAMES);
-
-        let mut out = Vec::new();
-        for name in names {
-            let key = name.trim().to_lowercase();
-            let known = campaigns
-                .iter()
-                .find(|c| c.game.name.trim().to_lowercase() == key && c.game.slug.is_some())
-                .map(|c| c.game.clone());
-            let game = match known {
-                Some(g) => Some(g),
-                None => match self.slugs.get(&key) {
-                    Some(cached) => cached.clone(),
-                    None => {
-                        let found =
-                            match self.twitch.op("SlugRedirect", json!({"name": name})).await {
-                                Ok(v) => parse::slug_redirect(&v)?,
-                                Err(RuntimeError::NotLoggedIn) => {
-                                    return Err(RuntimeError::NotLoggedIn);
-                                }
-                                Err(e) => {
-                                    self.log("warn", format!("could not look up game {name}: {e}"));
-                                    None
-                                }
-                            };
-                        self.slugs.insert(key, found.clone());
-                        found
-                    }
-                },
-            };
-            out.extend(game);
-        }
-        Ok(out)
-    }
-
-    /// Pages through live channels that have drops enabled, any game.
-    async fn scan_live_streams(&mut self) -> Result<Vec<Stream>, RuntimeError> {
-        let config = self.twitch.config();
-        let mut out = Vec::new();
-        let mut after: Option<String> = None;
-        for _ in 0..MAX_SCAN_PAGES {
-            let body = config.raw_request("DropsStreams", json!({"after": after}))?;
-            let page = match self.twitch.gql(&body).await {
-                Ok(v) => parse::drop_streams(&v)?,
-                Err(RuntimeError::NotLoggedIn) => return Err(RuntimeError::NotLoggedIn),
-                Err(e) => {
-                    self.log("warn", format!("scan of live channels stopped: {e}"));
-                    break;
-                }
-            };
-            out.extend(page.streams);
-            if !page.has_next {
-                break;
-            }
-            after = page.cursor;
-        }
-        Ok(out)
-    }
-
-    /// Asks a few live channels per game which campaigns they can earn.
-    /// Finds campaigns Twitch's dashboard no longer lists (upstream #1174).
-    async fn discover(
-        &mut self,
-        streams: &[Stream],
-        known: &[Campaign],
-    ) -> Result<Vec<Campaign>, RuntimeError> {
-        let mut per_game: HashMap<u64, usize> = HashMap::new();
-        let mut picked: Vec<&Stream> = Vec::new();
-        for s in streams {
-            let Some(game) = &s.game else { continue };
-            let wanted = !self.settings.is_excluded(&game.name)
-                && (self.settings.mode != tdm_engine::PriorityMode::PriorityOnly
-                    || self.settings.priority_index(&game.name).is_some());
-            if !wanted {
-                continue;
-            }
-            let n = per_game.entry(game.id).or_default();
-            if *n < CHANNELS_PER_GAME {
-                *n += 1;
-                picked.push(s);
-            }
-        }
-        let known_ids: HashSet<&str> = known.iter().map(|c| c.id.as_str()).collect();
-        let remembered = self.remembered_links();
-        let mut found: Vec<Campaign> = Vec::new();
-        let config = self.twitch.config();
-        for chunk in picked.chunks(20) {
-            let bodies = chunk
-                .iter()
-                .map(|s| {
-                    config.request(
-                        "AvailableDrops",
-                        json!({"channelID": s.channel_id.to_string()}),
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let response = match self.twitch.gql(&Value::Array(bodies)).await {
-                Ok(v) => v,
-                Err(RuntimeError::NotLoggedIn) => return Err(RuntimeError::NotLoggedIn),
-                Err(e) => {
-                    self.log("warn", format!("channel discovery failed: {e}"));
-                    continue;
-                }
-            };
-            let Some(items) = response.as_array() else {
-                continue;
-            };
-            for (stream, item) in chunk.iter().zip(items) {
-                let mut listed = parse::available_drops(item)?;
-                parse::infer_linked(&mut listed, known, &remembered);
-                for mut campaign in listed {
-                    if known_ids.contains(campaign.id.as_str()) {
-                        continue;
-                    }
-                    let channel = AclChannel {
-                        id: stream.channel_id,
-                        login: stream.login.clone(),
-                        display_name: stream.display_name.clone(),
-                    };
-                    match found.iter_mut().find(|c| c.id == campaign.id) {
-                        Some(existing) => existing.channels.push(channel),
-                        None => {
-                            campaign.channels = vec![channel];
-                            found.push(campaign);
-                        }
-                    }
-                }
-            }
-        }
-        Ok(found)
-    }
-
-    /// Live status of channels named by a campaign's allow list.
-    async fn acl_candidates(
-        &mut self,
-        campaigns: &[Campaign],
-    ) -> Result<Vec<Candidate>, RuntimeError> {
-        let mut out = Vec::new();
-        let mut checked = HashSet::new();
-        for campaign in ranked(campaigns, &self.settings, Utc::now())
-            .into_iter()
-            .take(5)
-        {
-            for channel in campaign.channels.iter().take(20) {
-                if !checked.insert(channel.id) {
-                    continue;
-                }
-                let response = self
-                    .twitch
-                    .op("GetStreamInfo", json!({"channel": channel.login}))
-                    .await;
-                match response {
-                    Ok(v) => {
-                        if let Some(mut stream) = parse::stream_info(&v, &channel.login)? {
-                            stream.channel_id = channel.id;
-                            out.push(Candidate { stream });
-                        }
-                    }
-                    Err(RuntimeError::NotLoggedIn) => return Err(RuntimeError::NotLoggedIn),
-                    Err(e) => self.log("warn", format!("status of {} unknown: {e}", channel.login)),
-                }
-            }
-        }
-        Ok(out)
     }
 
     // -------------------------------------------------------------- pubsub
@@ -1341,7 +1155,7 @@ impl Miner {
             )
         } else if self.paused {
             "Paused. Choose Resume in the tray menu or the dashboard to continue.".to_owned()
-        } else if self.scanning && self.campaigns.is_empty() {
+        } else if self.scan_task.is_some() && self.campaigns.is_empty() {
             "Looking for drop campaigns on live channels...".to_owned()
         } else if self.campaigns.is_empty() && self.refreshed_at.is_some() {
             format!(
@@ -1397,7 +1211,8 @@ impl Miner {
             refreshed_at: self.refreshed_at,
             notifications: self.notify_config.status(),
             paused: self.paused,
-            scanning: self.scanning,
+            scanning: self.scan_task.is_some() && self.scan_full,
+            scan_note: self.scan_note.clone(),
             scan: self.scan,
             skipped: self.skipped_list(),
         };

@@ -37,7 +37,8 @@ pub fn open_folder(path: &Path) {
 }
 
 /// Files the app keeps. Used to move an older install's data next to the exe.
-const DATA_FILES: [&str; 9] = [
+const DATA_FILES: [&str; 10] = [
+    "prefs.json",
     "session.json",
     "settings.json",
     "claims.jsonl",

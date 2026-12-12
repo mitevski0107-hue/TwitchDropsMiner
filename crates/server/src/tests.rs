@@ -1,7 +1,9 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
+use std::sync::Arc;
 use tdm_runtime::miner::{Command, MinerHandle, Snapshot};
+use tdm_runtime::update::Updater;
 use tokio::sync::{mpsc, watch};
 use tower::ServiceExt;
 
@@ -139,6 +141,63 @@ async fn client_switch_parses_kind() {
     ));
 }
 
+#[tokio::test]
+async fn update_endpoints_need_an_updater_and_report_its_status() {
+    let (app, _rx, _tx) = rig(Config::default());
+    let none = app
+        .oneshot(get("/api/update", "localhost"))
+        .await
+        .expect("res");
+    assert_eq!(none.status(), StatusCode::NOT_FOUND);
+
+    let updater = Arc::new(Updater::new(
+        reqwest_client(),
+        "0.1.0",
+        std::env::temp_dir().join("tdm-test.exe"),
+        false,
+        |_| {},
+    ));
+    let (snap_tx, snap_rx) = watch::channel(Snapshot::default());
+    let (cmd_tx, _cmd_rx) = mpsc::channel(8);
+    let _keep = snap_tx;
+    let app = router(
+        MinerHandle {
+            snapshot: snap_rx,
+            commands: cmd_tx,
+        },
+        Config {
+            password: None,
+            updater: Some(updater.clone()),
+        },
+    );
+    let res = app
+        .clone()
+        .oneshot(get("/api/update", "localhost"))
+        .await
+        .expect("res");
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.expect("body").to_bytes();
+    let v: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(v["current"], "0.1.0");
+    assert_eq!(v["available"], false);
+
+    let put = Request::put("/api/update/auto")
+        .header(header::HOST, "localhost")
+        .header("x-tdm", "1")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"enabled":true}"#))
+        .expect("req");
+    assert_eq!(
+        app.oneshot(put).await.expect("res").status(),
+        StatusCode::NO_CONTENT
+    );
+    assert!(updater.status().auto, "the choice is applied");
+}
+
+fn reqwest_client() -> reqwest::Client {
+    reqwest::Client::new()
+}
+
 fn basic(pass: &str) -> String {
     format!(
         "Basic {}",
@@ -150,6 +209,7 @@ fn basic(pass: &str) -> String {
 async fn password_protects_everything_except_health() {
     let (app, _rx, _tx) = rig(Config {
         password: Some("s3cret".into()),
+        updater: None,
     });
     let host = "192.168.1.5:8080";
     let none = app
@@ -242,4 +302,20 @@ async fn notification_settings_are_validated_before_reaching_the_miner() {
         rx.recv().await,
         Some(Command::SetNotifications(_))
     ));
+}
+
+#[tokio::test]
+async fn serves_the_favicon_and_icon() {
+    let (app, _rx, _tx) = rig(Config::default());
+    for (path, kind) in [("/favicon.ico", "image/x-icon"), ("/icon.png", "image/png")] {
+        let res = app
+            .clone()
+            .oneshot(get(path, "localhost:1"))
+            .await
+            .expect("res");
+        assert_eq!(res.status(), StatusCode::OK, "{path}");
+        assert_eq!(res.headers()[header::CONTENT_TYPE], kind);
+        let body = res.into_body().collect().await.expect("body").to_bytes();
+        assert!(body.len() > 1000, "{path} is a real image");
+    }
 }

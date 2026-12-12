@@ -1153,3 +1153,142 @@ async fn it_reads_the_link_status_from_the_inventory_once_progress_starts() {
     );
     stop(rig).await;
 }
+
+/// Answers a batched AvailableDrops request: one entry per channel asked.
+struct PerChannel;
+
+impl wiremock::Respond for PerChannel {
+    fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+        let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+        let campaign = |id: &str, game_id: &str, game: &str| {
+            json!({"data":{"channel":{"viewerDropCampaigns":[{
+            "id": id, "name": format!("{game} Drops"),
+            "game": {"id": game_id, "displayName": game, "slug": game.to_lowercase()},
+            "endAt": "2099-01-01T00:00:00Z",
+            "timeBasedDrops":[{"id": format!("d{id}"), "name":"Pin","startAt":"2020-01-01T00:00:00Z",
+                "endAt":"2099-01-01T00:00:00Z","requiredMinutesWatched":60,"benefitEdges":[]}]}]}}})
+        };
+        let items: Vec<Value> = body
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|item| {
+                let channel = item["variables"]["channelID"]
+                    .as_str()
+                    .unwrap_or("")
+                    .parse::<u64>()
+                    .unwrap_or(0);
+                match channel {
+                    55 => campaign("c_alpha", "1", "Alpha"),
+                    77 => campaign("c_rust", "3", "Rustlike"), // only on the second page
+                    1000.. => campaign("c_gamma", "2", "Gamma"), // every Gamma channel offers it
+                    _ => json!({"data":{"channel":{"viewerDropCampaigns":null}}}),
+                }
+            })
+            .collect();
+        ResponseTemplate::new(200).set_body_json(items)
+    }
+}
+
+/// "I didn't see Rust and many others": the scan has to read every page of
+/// live channels, ask all of them (more than one request's worth), and treat a
+/// campaign that most of a game's channels offer as open to any channel.
+#[tokio::test]
+async fn the_scan_reads_every_page_and_asks_every_channel() {
+    let server = MockServer::start().await;
+    op(
+        &server,
+        "Inventory",
+        json!({"data":{"currentUser":{"inventory":{
+        "dropCampaignsInProgress":null,"gameEventDrops":[]}}}}),
+    )
+    .await;
+    op(
+        &server,
+        "ViewerDropsDashboard",
+        json!({"data":{"currentUser":{"dropCampaigns":null}}}),
+    )
+    .await;
+    let node = |id: u64, game_id: &str, game: &str, login: &str, viewers: u32| {
+        json!({"cursor": format!("c{id}"), "node": {
+        "id": format!("b{id}"), "viewersCount": viewers, "title": "t",
+        "game": {"id": game_id, "displayName": game, "slug": game.to_lowercase()},
+        "broadcaster": {"id": id.to_string(), "login": login, "displayName": login}}})
+    };
+    // page 2 is only reachable through page 1's cursor
+    let mut page1 = vec![node(55, "1", "Alpha", "alpha_ch", 900)];
+    page1.extend((1000..1025).map(|i| node(i, "2", "Gamma", &format!("gamma{i}"), 100)));
+    Mock::given(method("POST"))
+        .and(path("/gql"))
+        .and(body_partial_json(json!({"variables": {"after": "c1024"}})))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"data":{"streams":{
+            "pageInfo":{"hasNextPage":false},"edges":[node(77, "3", "Rustlike", "rust_ch", 3)]}}})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/gql"))
+        .and(body_string_contains("systemFilters: [DROPS_ENABLED]"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"data":{"streams":{
+            "pageInfo":{"hasNextPage":true},"edges":page1}}})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/gql"))
+        .and(body_string_contains("DropsHighlightService_AvailableDrops"))
+        .respond_with(PerChannel)
+        .mount(&server)
+        .await;
+    op(
+        &server,
+        "VideoPlayerStreamInfoOverlayChannel",
+        json!({"data":{"user":null}}),
+    )
+    .await;
+    // nothing to watch in this test: keep playback unavailable
+    op(
+        &server,
+        "PlaybackAccessToken",
+        json!({"data":{"streamPlaybackAccessToken":null}}),
+    )
+    .await;
+
+    FRESH.with(|f| f.set(true));
+    let mut rig = rig(&server, true);
+    FRESH.with(|f| f.set(false));
+    let snap = until(&mut rig.handle, "scan finished", |s| s.scan.campaigns >= 3).await;
+    let ids: Vec<&str> = snap.campaigns.iter().map(|c| c.id.as_str()).collect();
+    assert!(
+        ids.contains(&"c_rust"),
+        "the campaign on page 2 was found: {ids:?}"
+    );
+    assert!(
+        ids.contains(&"c_alpha") && ids.contains(&"c_gamma"),
+        "{ids:?}"
+    );
+    let gamma = snap
+        .campaigns
+        .iter()
+        .find(|c| c.id == "c_gamma")
+        .expect("gamma");
+    assert!(
+        gamma.channels.is_empty(),
+        "offered by all of its channels: open to any, not a short list"
+    );
+    let alpha = snap
+        .campaigns
+        .iter()
+        .find(|c| c.id == "c_alpha")
+        .expect("alpha");
+    assert_eq!(
+        alpha.channels.len(),
+        1,
+        "offered by one of one channel: tied to that channel"
+    );
+    assert_eq!(snap.scan.channels, 27, "all channels on both pages");
+    stop(rig).await;
+}

@@ -30,16 +30,21 @@ use serde_json::json;
 use tdm_engine::Settings;
 use tdm_protocol::ClientKind;
 use tdm_runtime::miner::{Command, MinerHandle};
+use tdm_runtime::update::Updater;
 
 const INDEX: &str = include_str!("../ui/index.html");
+const FAVICON: &[u8] = include_bytes!("../ui/favicon.ico");
+const ICON_PNG: &[u8] = include_bytes!("../ui/icon-192.png");
 const MAX_LIST: usize = 500;
 const MAX_NAME: usize = 200;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Config {
     /// When set, every request except `/api/health` needs this password
     /// (HTTP Basic, any user name).
     pub password: Option<String>,
+    /// Enables the update endpoints.
+    pub updater: Option<Arc<Updater>>,
 }
 
 struct App {
@@ -53,6 +58,11 @@ pub fn router(handle: MinerHandle, config: Config) -> Router {
     let app = Arc::new(App { handle, config });
     Router::new()
         .route("/", get(index))
+        .route(
+            "/favicon.ico",
+            get(|| async { asset("image/x-icon", FAVICON) }),
+        )
+        .route("/icon.png", get(|| async { asset("image/png", ICON_PNG) }))
         .route("/api/health", get(health))
         .route("/api/state", get(state))
         .route("/api/events", get(events))
@@ -74,6 +84,10 @@ pub fn router(handle: MinerHandle, config: Config) -> Router {
         )
         .route("/api/settings", put(set_settings))
         .route("/api/client", put(set_client))
+        .route("/api/update", get(update_status))
+        .route("/api/update/check", post(update_check))
+        .route("/api/update/install", post(update_install))
+        .route("/api/update/auto", put(update_auto))
         .route("/api/notifications", put(set_notifications))
         .route(
             "/api/notifications/test",
@@ -174,6 +188,17 @@ async fn guard(State(app): State<Shared>, request: Request<Body>, next: Next) ->
     next.run(request).await
 }
 
+fn asset(kind: &'static str, bytes: &'static [u8]) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, kind),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
 async fn index() -> Html<&'static str> {
     Html(INDEX)
 }
@@ -216,6 +241,52 @@ async fn set_settings(State(app): State<Shared>, Json(settings): Json<Settings>)
     command(State(app), Command::SetSettings(settings))
         .await
         .into_response()
+}
+
+async fn update_status(State(app): State<Shared>) -> Response {
+    match &app.config.updater {
+        Some(u) => Json(u.status()).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn update_check(State(app): State<Shared>) -> StatusCode {
+    let Some(updater) = app.config.updater.clone() else {
+        return StatusCode::NOT_FOUND;
+    };
+    tokio::spawn(async move {
+        let _ = updater.check().await;
+    });
+    StatusCode::ACCEPTED
+}
+
+/// Installs the newest release and restarts. The outcome shows in the status.
+async fn update_install(State(app): State<Shared>) -> StatusCode {
+    let Some(updater) = app.config.updater.clone() else {
+        return StatusCode::NOT_FOUND;
+    };
+    let commands = app.handle.commands.clone();
+    tokio::spawn(async move {
+        if let Err(e) = updater.install_and_restart(&commands).await {
+            tracing::warn!("update failed: {e}");
+        }
+    });
+    StatusCode::ACCEPTED
+}
+
+#[derive(Deserialize)]
+struct AutoBody {
+    enabled: bool,
+}
+
+async fn update_auto(State(app): State<Shared>, Json(body): Json<AutoBody>) -> StatusCode {
+    match &app.config.updater {
+        Some(u) => {
+            u.set_auto(body.enabled);
+            StatusCode::NO_CONTENT
+        }
+        None => StatusCode::NOT_FOUND,
+    }
 }
 
 async fn set_notifications(

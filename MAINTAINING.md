@@ -33,3 +33,11 @@ verifies against the pinned key and `revision` is higher. `TDM_NO_CONFIG_UPDATES
 ## Weekly
 
 Skim upstream commits for protocol changes and port them into `protocol/protocol.json` or `crates/protocol`.
+
+## Releases and self-update
+
+Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`: it tests on Windows, macOS and Linux and publishes
+`tdm-windows-x64.exe`, `tdm-macos-arm64`, `tdm-linux-x64` and `SHA256SUMS.txt`. Installed apps find that release
+through the GitHub API, download the file for their system and refuse to install it unless its SHA-256 matches
+`SHA256SUMS.txt`. Bump `version` in the root `Cargo.toml` before tagging, or running apps will not see the release as newer.
+The trust is HTTPS plus whoever can publish releases to the repository; a signing key for exes is not set up.

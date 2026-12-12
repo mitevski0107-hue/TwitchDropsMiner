@@ -55,6 +55,14 @@ pub struct LinkRecord {
     pub at: DateTime<Utc>,
 }
 
+/// Small app choices that are not about mining.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct AppPrefs {
+    /// Install new releases without asking.
+    pub auto_update: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct Store {
     dir: PathBuf,
@@ -115,6 +123,21 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e.into()),
         }
+    }
+
+    pub fn load_prefs(&self) -> AppPrefs {
+        read_json(&self.dir.join("prefs.json"))
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    pub fn save_prefs(&self, prefs: &AppPrefs) -> Result<(), RuntimeError> {
+        write_atomic(
+            &self.dir.join("prefs.json"),
+            &serde_json::to_vec(prefs)?,
+            false,
+        )
     }
 
     pub fn load_links(&self) -> std::collections::HashMap<u64, LinkRecord> {

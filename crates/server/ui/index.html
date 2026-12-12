@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Twitch Drops Miner</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" href="/icon.png">
+<link rel="apple-touch-icon" href="/icon.png">
 <style>
   :root {
     --bg:#0e0e10; --panel:#18181b; --panel2:#1f1f23; --line:#2e2e35; --text:#efeff1; --muted:#a0a0ab;
@@ -22,8 +25,7 @@
   /* header + tabs */
   header.top { background:var(--panel); border-bottom:1px solid var(--line); position:sticky; top:0; z-index:5; }
   .bar { max-width:1080px; margin:0 auto; padding:10px 20px; display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
-  .logo { width:34px; height:34px; border-radius:10px; background:linear-gradient(135deg,#a970ff,#772ce8); display:grid; place-items:center; }
-  .logo i { width:11px; height:15px; background:#fff; border-radius:50% 50% 50% 50% / 60% 60% 40% 40%; display:block; }
+  .logo { width:34px; height:34px; border-radius:9px; display:block; }
   .title { font-weight:700; font-size:17px; }
   .grow { flex:1; }
   .pill { display:inline-flex; align-items:center; gap:7px; padding:3px 12px 3px 10px; border-radius:99px; background:var(--panel2); border:1px solid var(--line); font-size:13px; font-weight:600; }
@@ -95,7 +97,7 @@
 <body>
 <header class="top">
   <div class="bar">
-    <div class="logo"><i></i></div><div class="title">Twitch Drops Miner</div>
+    <img class="logo" src="/icon.png" alt=""><div class="title">Twitch Drops Miner</div>
     <span class="grow"></span>
     <span id="user" class="muted"></span>
     <span id="status" class="pill">Starting</span>
@@ -112,6 +114,11 @@
 </header>
 
 <main>
+  <section class="card" id="updateBar" hidden style="border-color:var(--accent)">
+    <div class="row"><b id="updateText"></b><span class="grow"></span>
+      <a class="btn small" id="updateNotes" target="_blank" rel="noopener noreferrer" hidden>What's new</a>
+      <button class="btn primary small" id="updateNow">Update and restart</button></div>
+  </section>
   <section class="card" id="loginCard" hidden>
     <h2>Log in</h2>
     <div id="loginIdle">
@@ -155,7 +162,7 @@
       <h2>What to mine</h2>
       <div id="suggest" hidden style="margin-bottom:12px">
         <span class="label">Games with campaigns right now (click to prioritise)</span>
-        <div class="row" id="suggestChips" style="margin-top:6px"></div>
+        <div class="row" id="suggestChips" style="margin-top:6px;max-height:150px;overflow:auto"></div>
       </div>
       <div class="grid2">
         <label class="field"><span>Priority games (one per line, best first)</span><textarea id="priority" placeholder="Games you want first. Leave empty to let the app choose."></textarea></label>
@@ -174,6 +181,17 @@
         </div>
       </div>
       <div class="row" style="margin-top:14px"><button class="btn primary" id="save">Save</button><span id="saved" class="muted small"></span></div>
+    </section>
+
+    <section class="card" id="updatesCard" hidden>
+      <h2>Updates</h2>
+      <p style="margin-top:0">Version <b id="verCurrent"></b> <span class="muted small" id="verStatus"></span></p>
+      <div class="row">
+        <button class="btn" id="checkUpdate">Check now</button>
+        <button class="btn primary" id="installUpdate" hidden>Update and restart</button>
+      </div>
+      <label class="row" style="margin-top:12px"><input type="checkbox" id="autoUpdate"> Install new versions automatically (the app restarts itself; checked twice a day)</label>
+      <p class="muted small" id="updateNote"></p>
     </section>
 
     <section class="card">
@@ -270,7 +288,7 @@ function renderNow(s) {
     return;
   }
   if (s.scanning) {
-    box.append(h("div", { class: "row" }, h("div", { class: "spinner" }), h("div", {}, h("b", {}, "Looking for drops…"), h("div", { class: "muted small" }, "Checking live channels on Twitch. This takes a few seconds."))));
+    box.append(h("div", { class: "row" }, h("div", { class: "spinner" }), h("div", {}, h("b", {}, "Looking for drops…"), h("div", { class: "muted small" }, (s.scan_note || "Checking live channels on Twitch") + ". The first look takes about a minute; mining starts right after."))));
     return;
   }
   box.append(h("h3", { style: "margin:0 0 6px;font-size:20px" }, s.paused ? "Paused" : "Not watching anything right now"), h("p", { class: "muted", style: "margin:0" }, s.reason));
@@ -378,7 +396,7 @@ async function setList(game, which) {
 
 function renderSuggestions(s) {
   const have = new Set([...s.settings.priority, ...s.settings.exclude].map(x => x.toLowerCase()));
-  const games = [...new Set(s.campaigns.filter(c => c.linked && Date.parse(c.ends_at) > Date.now()).map(c => c.game.name))].filter(g => !have.has(g.toLowerCase())).sort().slice(0, 16);
+  const games = [...new Set(s.campaigns.filter(c => c.linked && Date.parse(c.ends_at) > Date.now()).map(c => c.game.name))].filter(g => !have.has(g.toLowerCase())).sort();
   $("suggest").hidden = !games.length;
   $("suggestChips").replaceChildren(...games.map(g => h("button", { class: "btn small", onclick: () => setList(g, "priority") }, "+ " + g)));
 }
@@ -407,6 +425,34 @@ $("logout").onclick = () => { if (confirm("Log out of Twitch?")) api("POST", "/a
 $("startLogin").onclick = async () => { await api("PUT", "/api/client", { kind: $("client").value }); setTimeout(() => api("POST", "/api/login"), 300); };
 $("cancelLogin").onclick = () => api("POST", "/api/login/cancel");
 $("copyCode").onclick = async () => { try { await navigator.clipboard.writeText($("codeText").textContent); toast("Code copied"); } catch (e) {} };
+
+// ------------------------------------------------------------- updates
+let upd = null;
+async function refreshUpdate() {
+  let r;
+  try { r = await fetch("/api/update"); } catch (e) { return; }
+  if (!r.ok) { $("updatesCard").hidden = true; $("updateBar").hidden = true; return; }
+  upd = await r.json();
+  const busy = upd.state.state === "checking" || upd.state.state === "downloading";
+  $("updatesCard").hidden = false;
+  $("verCurrent").textContent = "v" + upd.current;
+  $("verStatus").textContent = busy ? (upd.state.state === "downloading" ? "updating…" : "checking…")
+    : upd.available ? `· v${upd.latest} is available`
+    : upd.checked_at ? `· up to date (checked ${ago(upd.checked_at)})` : "";
+  $("installUpdate").hidden = !(upd.available && upd.supported);
+  $("installUpdate").disabled = busy; $("checkUpdate").disabled = busy;
+  $("autoUpdate").checked = upd.auto;
+  $("updateNote").textContent = upd.state.state === "failed" ? "Problem: " + upd.state.message
+    : !upd.supported ? "This copy cannot replace itself (read-only folder or an unsupported system). Download new versions from the releases page." : "";
+  $("updateBar").hidden = !(upd.available && upd.supported);
+  $("updateText").textContent = upd.available ? `Version ${upd.latest} is available (you have ${upd.current}).` : "";
+  const notes = $("updateNotes"); notes.hidden = !(upd.notes_url && /^https:\/\//.test(upd.notes_url)); if (!notes.hidden) notes.href = upd.notes_url;
+}
+const doInstall = async () => { if (!confirm("Install the update now? The app restarts and mining pauses for a few seconds.")) return; await api("POST", "/api/update/install"); toast("Updating… the page reconnects when the app is back."); setTimeout(refreshUpdate, 1500); };
+$("updateNow").onclick = doInstall; $("installUpdate").onclick = doInstall;
+$("checkUpdate").onclick = async () => { await api("POST", "/api/update/check"); setTimeout(refreshUpdate, 1200); };
+$("autoUpdate").onchange = async (e) => { await api("PUT", "/api/update/auto", { enabled: e.target.checked }); refreshUpdate(); };
+refreshUpdate(); setInterval(refreshUpdate, 30000);
 
 function connect() {
   const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/events");

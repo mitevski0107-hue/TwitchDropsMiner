@@ -26,9 +26,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use std::sync::Arc;
 use tdm_protocol::{ClientKind, ProtocolConfig};
 use tdm_runtime::miner::Command;
-use tdm_runtime::{Endpoints, Miner, Store, Timing, Twitch, config_update, login};
+
+use tdm_runtime::update::{self, Updater};
+use tdm_runtime::{AppPrefs, Endpoints, Miner, Store, Timing, Twitch, config_update, login};
 
 /// An unusual port, so it rarely collides with other local tools.
 const DEFAULT_LISTEN: &str = "127.0.0.1:47080";
@@ -99,6 +102,12 @@ enum Cmd {
         /// Save redacted Twitch responses here, for use as test fixtures.
         #[arg(long)]
         save_fixtures: Option<PathBuf>,
+    },
+    /// Look for a newer release on GitHub and install it.
+    Update {
+        /// Only report; do not install.
+        #[arg(long)]
+        check_only: bool,
     },
     /// Exit 0 if a running dashboard answers (for Docker health checks).
     Healthcheck {
@@ -214,6 +223,9 @@ fn real_main(rt: &tokio::runtime::Runtime, cli: &Cli, tray_mode: bool) -> Result
         Some(Cmd::Tray) => Err("the tray is not available on this system".into()),
         Some(Cmd::Login) => rt.block_on(terminal_login(&store, &t)),
         Some(Cmd::Autostart { action }) => autostart_cmd(*action),
+        Some(Cmd::Update { check_only }) => {
+            rt.block_on(update_cmd(&make_updater(&t, &store), *check_only))
+        }
         Some(Cmd::Config(sub)) => rt.block_on(config_cmd(sub, &store, &t)),
         Some(Cmd::Healthcheck { url }) => rt.block_on(async {
             let ok = t
@@ -252,6 +264,75 @@ fn autostart_cmd(action: AutostartAction) -> Result<(), String> {
     Ok(())
 }
 
+/// The self-updater for this exe. Also removes the leftover of an earlier update.
+fn make_updater(t: &Twitch, store: &Store) -> Arc<Updater> {
+    let exe = std::env::current_exe().unwrap_or_default();
+    update::cleanup_old(&exe);
+    let prefs = store.load_prefs();
+    let store = store.clone();
+    Arc::new(Updater::new(
+        t.http().clone(),
+        env!("CARGO_PKG_VERSION"),
+        exe,
+        prefs.auto_update,
+        move |enabled| {
+            let _ = store.save_prefs(&AppPrefs {
+                auto_update: enabled,
+            });
+        },
+    ))
+}
+
+/// Checks a little after start and then twice a day; installs by itself only
+/// when the user turned that on. `TDM_NO_UPDATE_CHECK` switches it all off.
+fn start_update_checks(updater: Arc<Updater>, commands: tokio::sync::mpsc::Sender<Command>) {
+    if std::env::var_os("TDM_NO_UPDATE_CHECK").is_some() {
+        return;
+    }
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        loop {
+            match updater.check().await {
+                Ok(true) => {
+                    let status = updater.status();
+                    tracing::info!("version {} is available", status.latest.unwrap_or_default());
+                    let status = updater.status();
+                    if status.auto
+                        && status.supported
+                        && let Err(e) = updater.install_and_restart(&commands).await
+                    {
+                        tracing::warn!("automatic update failed: {e}");
+                    }
+                }
+                Ok(false) => {}
+                Err(e) => tracing::warn!("update check failed: {e}"),
+            }
+            tokio::time::sleep(Duration::from_secs(12 * 3600)).await;
+        }
+    });
+}
+
+async fn update_cmd(updater: &Updater, check_only: bool) -> Result<(), String> {
+    let available = updater.check().await.map_err(|e| e.to_string())?;
+    let status = updater.status();
+    println!(
+        "this is {}; the newest release is {}",
+        status.current,
+        status.latest.unwrap_or_default()
+    );
+    if !available {
+        println!("already up to date");
+        return Ok(());
+    }
+    if check_only {
+        println!("run `tdm update` to install it");
+        return Ok(());
+    }
+    let tag = updater.install().await.map_err(|e| e.to_string())?;
+    println!("installed {tag}; start tdm again to use it");
+    Ok(())
+}
+
 /// A second launch just opens the dashboard of the instance that is running.
 #[cfg(any(windows, target_os = "macos"))]
 async fn already_running(t: &Twitch, listen: SocketAddr) -> bool {
@@ -267,6 +348,11 @@ async fn already_running(t: &Twitch, listen: SocketAddr) -> bool {
 fn run_tray(rt: &tokio::runtime::Runtime, store: &Store, t: Twitch) -> Result<(), String> {
     let listen = parse_listen()?;
     let url = format!("http://{listen}");
+    let updater = make_updater(&t, store);
+    if std::env::var_os("TDM_RESTARTED").is_some() {
+        // we were started by an update: the old process is still shutting down
+        rt.block_on(tokio::time::sleep(Duration::from_secs(3)));
+    }
     if rt.block_on(already_running(&t, listen)) {
         util::open_url(&url);
         return Ok(());
@@ -275,10 +361,13 @@ fn run_tray(rt: &tokio::runtime::Runtime, store: &Store, t: Twitch) -> Result<()
     start_config_updates(&t, store);
     let (miner, handle) = Miner::new(t, store.clone(), Timing::default(), true);
     let miner_task = rt.spawn(miner.run());
+    start_update_checks(updater.clone(), handle.commands.clone());
+    let server_updater = updater.clone();
     let server_handle = handle.clone();
     rt.spawn(async move {
         let config = tdm_server::Config {
             password: None, // loopback only: the server refuses anything else without one
+            updater: Some(server_updater),
         };
         if let Err(e) = tdm_server::serve(server_handle, listen, config).await {
             tracing::error!("dashboard could not start: {e}");
@@ -290,6 +379,7 @@ fn run_tray(rt: &tokio::runtime::Runtime, store: &Store, t: Twitch) -> Result<()
         url,
         store.dir().to_path_buf(),
         miner_task,
+        updater,
     )
 }
 
@@ -306,15 +396,18 @@ async fn run(
     open: bool,
 ) -> Result<(), String> {
     start_config_updates(&t, store);
+    let updater = make_updater(&t, store);
     let (miner, handle) = Miner::new(t, store.clone(), Timing::default(), true);
     let miner_task = tokio::spawn(miner.run());
     let commands = handle.commands.clone();
+    start_update_checks(updater.clone(), commands.clone());
 
     let server = if headless {
         None
     } else {
         let config = tdm_server::Config {
             password: std::env::var("TDM_PASSWORD").ok().filter(|p| !p.is_empty()),
+            updater: Some(updater),
         };
         let h = handle.clone();
         Some(tokio::spawn(async move {
