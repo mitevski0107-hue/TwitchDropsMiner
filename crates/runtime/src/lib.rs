@@ -13,6 +13,7 @@ pub mod error;
 pub mod login;
 pub mod miner;
 pub mod net;
+pub mod notify;
 pub mod pubsub;
 pub mod store;
 pub mod watch;

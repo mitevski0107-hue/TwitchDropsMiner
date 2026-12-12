@@ -61,6 +61,9 @@ enum Cmd {
         /// Run without the dashboard.
         #[arg(long)]
         headless: bool,
+        /// Open the dashboard in your browser.
+        #[arg(long)]
+        open: bool,
     },
     /// Log in from the terminal with a device code.
     Login,
@@ -144,10 +147,15 @@ async fn real_main(cli: Cli) -> Result<std::process::ExitCode, String> {
                 t,
                 "127.0.0.1:8080".parse().map_err(|e| format!("{e}"))?,
                 false,
+                false,
             )
             .await
         }
-        Some(Cmd::Run { listen, headless }) => run(&store, t, *listen, *headless).await,
+        Some(Cmd::Run {
+            listen,
+            headless,
+            open,
+        }) => run(&store, t, *listen, *headless, *open).await,
         Some(Cmd::Login) => terminal_login(&store, &t).await,
         Some(Cmd::Config(sub)) => config_cmd(sub, &store, &t).await,
         Some(Cmd::Healthcheck { url }) => {
@@ -171,7 +179,13 @@ async fn real_main(cli: Cli) -> Result<std::process::ExitCode, String> {
     .map(|()| std::process::ExitCode::SUCCESS)
 }
 
-async fn run(store: &Store, t: Twitch, listen: SocketAddr, headless: bool) -> Result<(), String> {
+async fn run(
+    store: &Store,
+    t: Twitch,
+    listen: SocketAddr,
+    headless: bool,
+    open: bool,
+) -> Result<(), String> {
     start_config_updates(&t, store);
     let (miner, handle) = Miner::new(t, store.clone(), Timing::default(), true);
     let miner_task = tokio::spawn(miner.run());
@@ -191,6 +205,9 @@ async fn run(store: &Store, t: Twitch, listen: SocketAddr, headless: bool) -> Re
     eprintln!("data folder: {}", store.dir().display());
     if !headless {
         eprintln!("dashboard:   http://{listen}");
+        if open {
+            open_in_browser(&format!("http://{listen}"));
+        }
     }
 
     let server_failed = async {
@@ -306,4 +323,19 @@ async fn config_cmd(sub: &ConfigCmd, store: &Store, t: &Twitch) -> Result<(), St
         }
     }
     Ok(())
+}
+
+/// Best effort: a missing browser must not stop the miner.
+fn open_in_browser(url: &str) {
+    #[cfg(windows)]
+    let spawned = std::process::Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let spawned = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let spawned = std::process::Command::new("xdg-open").arg(url).spawn();
+    if let Err(e) = spawned {
+        tracing::warn!("could not open a browser: {e}");
+    }
 }

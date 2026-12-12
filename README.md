@@ -4,7 +4,7 @@ Earns timed Twitch drops without playing video. A Rust rewrite of
 [DevilXD/TwitchDropsMiner](https://github.com/DevilXD/TwitchDropsMiner) (MIT), with a local web
 dashboard instead of a Tk window. The original Python app is kept in [`python-legacy/`](python-legacy).
 
-> **Status: built and unit-tested, not yet proven against a live account.** All 93 tests run against
+> **Status: built and unit-tested, not yet proven against a live account.** All 102 tests run against
 > recorded-shape fixtures and a mock Twitch. Run `tdm doctor` on your own account first (below).
 > Twitch changes its API often and its Terms of Service restrict automation: use it at your own risk,
 > and expect it to break now and then.
@@ -40,6 +40,7 @@ mines for 120 seconds and reports the minutes. Compare them with <https://www.tw
   (the approach from upstream PR #1174). No third-party catalog is used.
 - **Signed hotfixes**: GQL hashes and client identities can be updated from your repo without a release;
   data only, ed25519-verified, rollback kept. Off until you pin a key ([MAINTAINING.md](MAINTAINING.md)).
+- **Notifications**: Discord webhook or Telegram bot message when a drop is claimed, mining stalls, or the login expires.
 - **Safe by default**: dashboard binds `127.0.0.1`; any other address requires `TDM_PASSWORD`; Host-header
   and custom-header checks block DNS rebinding and cross-site posts; the login token is never logged.
 
@@ -47,7 +48,7 @@ mines for 120 seconds and reports the minutes. Compare them with <https://www.tw
 
 | Command | Does |
 |---|---|
-| `tdm run [--listen ADDR] [--headless]` | Mine and serve the dashboard (default) |
+| `tdm run [--listen ADDR] [--headless] [--open]` | Mine and serve the dashboard (default) |
 | `tdm login` | Log in from the terminal |
 | `tdm doctor [--live SECS] [--save-fixtures DIR]` | Live checks against your account |
 | `tdm config dump / keygen / sign / check` | Maintainer tools for signed hotfixes |

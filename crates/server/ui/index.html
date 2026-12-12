@@ -87,6 +87,22 @@
     </div>
   </section>
 
+  <section class="card">
+    <h2>Notifications</h2>
+    <p class="muted" id="notifyState"></p>
+    <div class="grid2">
+      <label>Discord webhook address<input type="password" id="discord" autocomplete="off" placeholder="https://discord.com/api/webhooks/..."></label>
+      <div>
+        <label>Telegram bot token<input type="password" id="tgToken" autocomplete="off"></label>
+        <label>Telegram chat (number or @name)<input type="text" id="tgChat" autocomplete="off"></label>
+      </div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button class="primary" id="saveNotify">Save</button><button id="testNotify">Send test</button><span id="notifyMsg" class="muted"></span>
+    </div>
+    <p class="muted">Messages: drop claimed, mining stalled, login expired. Leave all fields empty and save to turn them off. Saved secrets are never shown again.</p>
+  </section>
+
   <div class="grid2">
     <section class="card"><h2>Claimed</h2><div id="claims" class="muted">No claims yet.</div></section>
     <section class="card"><h2>Log</h2><pre id="log"></pre></section>
@@ -133,6 +149,8 @@ function render(s) {
   renderCampaigns();
   $("claims").replaceChildren(s.claims.length ? h("table", {}, ...s.claims.map(c => h("tr", {}, h("td", {}, new Date(c.at).toLocaleString()), h("td", {}, c.drop_name), h("td", { class: "muted" }, c.game)))) : "No claims yet.");
   $("log").replaceChildren(...[...s.log].reverse().map(l => h("div", { class: "lvl-" + l.level }, `${new Date(l.at).toLocaleTimeString()}  ${l.text}`)));
+  const n = s.notifications;
+  $("notifyState").textContent = `Discord: ${n.discord ? "set up" : "off"} · Telegram: ${n.telegram ? "set up" : "off"}`;
   if (!formDirty) fillSettings(s.settings);
 }
 
@@ -178,6 +196,15 @@ $("reload").onclick = () => post("/api/reload");
 $("logout").onclick = () => { if (confirm("Log out of Twitch?")) post("/api/logout"); };
 $("startLogin").onclick = async () => { await post("/api/client", { kind: $("client").value }); setTimeout(() => post("/api/login"), 300); };
 $("cancelLogin").onclick = () => post("/api/login/cancel");
+
+$("saveNotify").onclick = async () => {
+  const v = (id) => $(id).value.trim() || null;
+  const res = await fetch("/api/notifications", { method: "PUT", headers: { "x-tdm": "1", "content-type": "application/json" },
+    body: JSON.stringify({ discord_webhook: v("discord"), telegram_token: v("tgToken"), telegram_chat: v("tgChat") }) });
+  $("notifyMsg").textContent = res.ok ? "Saved." : "Not saved: " + await res.text();
+  if (res.ok) for (const id of ["discord", "tgToken", "tgChat"]) $(id).value = "";
+};
+$("testNotify").onclick = async () => { await post("/api/notifications/test"); $("notifyMsg").textContent = "Test sent (see the log if nothing arrives)."; };
 
 function connect() {
   const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/events");

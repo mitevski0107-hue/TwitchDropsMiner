@@ -19,6 +19,7 @@ use tokio::time::Instant;
 use crate::error::RuntimeError;
 use crate::login;
 use crate::net::Twitch;
+use crate::notify::{Notifier, NotifyConfig, NotifyStatus};
 use crate::pubsub::{Incoming, Options as PubSubOptions, PubSub};
 use crate::store::{ClaimRecord, Store};
 use crate::watch::{Pulse, Watcher};
@@ -109,10 +110,13 @@ pub struct Snapshot {
     pub claims: Vec<ClaimRecord>,
     pub log: Vec<LogLine>,
     pub refreshed_at: Option<DateTime<Utc>>,
+    pub notifications: NotifyStatus,
 }
 
 #[derive(Debug, Clone)]
 pub enum Command {
+    SetNotifications(NotifyConfig),
+    TestNotification,
     Reload,
     StartLogin,
     CancelLogin,
@@ -155,6 +159,10 @@ pub struct Miner {
     want_login: bool,
     /// Twitch refused the token; fixed by a refresh or a new login.
     auth_failed: bool,
+    notify_config: NotifyConfig,
+    notifier: Option<Notifier>,
+    telegram_base: Option<String>,
+    stall_notified: bool,
 }
 
 async fn next_event(rx: &mut Option<mpsc::Receiver<Incoming>>) -> Option<Incoming> {
@@ -200,6 +208,10 @@ impl Miner {
             shutdown: false,
             want_login: false,
             auth_failed: false,
+            notify_config: NotifyConfig::default(),
+            notifier: None,
+            telegram_base: None,
+            stall_notified: false,
         };
         (
             miner,
@@ -208,6 +220,33 @@ impl Miner {
                 commands: cmd_tx,
             },
         )
+    }
+
+    /// Sends Telegram messages to another base URL. For tests.
+    #[must_use]
+    pub fn with_telegram_base(mut self, base: impl Into<String>) -> Self {
+        self.telegram_base = Some(base.into());
+        self
+    }
+
+    fn set_notifications(&mut self, config: NotifyConfig) {
+        self.notifier = match &self.telegram_base {
+            Some(base) => Notifier::with_telegram_base(config.clone(), base.clone()),
+            None => Notifier::new(config.clone()),
+        };
+        self.notify_config = config;
+    }
+
+    /// Fire and forget: a slow or broken webhook must never stall mining.
+    fn notify(&self, text: impl Into<String>) {
+        if let Some(notifier) = self.notifier.clone() {
+            let text = text.into();
+            tokio::spawn(async move {
+                for error in notifier.send(&text).await {
+                    tracing::warn!("notification failed: {error}");
+                }
+            });
+        }
     }
 
     fn secs(&self) -> u64 {
@@ -235,6 +274,8 @@ impl Miner {
 
     pub async fn run(mut self) {
         self.settings = self.store.load_settings();
+        let saved_notify = self.store.load_notify();
+        self.set_notifications(saved_notify);
         match self.store.load_session() {
             Ok(Some(session)) => self.twitch.set_session(Some(session)),
             Ok(None) => {}
@@ -346,7 +387,10 @@ impl Miner {
                 self.refresh_due = Instant::now();
                 self.log("info", "Login renewed automatically");
             }
-            Err(_) => self.drop_session("Twitch rejected the login; please log in again"),
+            Err(_) => {
+                self.drop_session("Twitch rejected the login; please log in again");
+                self.notify("Twitch login expired: open the dashboard and log in again");
+            }
         }
     }
 
@@ -379,6 +423,23 @@ impl Miner {
                 self.interrupt = true;
             }
             Command::StartLogin => self.want_login = true,
+            Command::SetNotifications(config) => match config.validated() {
+                Ok(config) => {
+                    if let Err(e) = self.store.save_notify(&config) {
+                        self.log("warn", format!("could not save notification settings: {e}"));
+                    }
+                    self.set_notifications(config);
+                    self.log("info", "Notification settings saved");
+                }
+                Err(why) => self.log("warn", format!("notification settings rejected: {why}")),
+            },
+            Command::TestNotification => {
+                if self.notifier.is_some() {
+                    self.notify("Test message from Twitch Drops Miner");
+                } else {
+                    self.log("warn", "no notification channel is set up");
+                }
+            }
             Command::CancelLogin => {}
             Command::Logout => {
                 self.drop_session("logged out");
@@ -604,6 +665,10 @@ impl Miner {
                 "info",
                 format!("Claimed \"{}\" ({})", record.drop_name, record.game),
             );
+            self.notify(format!(
+                "Claimed \"{}\" ({})",
+                record.drop_name, record.game
+            ));
             if let Err(e) = self.store.append_claim(&record) {
                 self.log("warn", format!("could not record claim: {e}"));
             }
@@ -992,6 +1057,15 @@ impl Miner {
         };
         let stalled = self.watcher.is_some()
             && matches!(self.stall.health(self.secs()), Health::Stalled { .. });
+        if stalled && !self.stall_notified {
+            self.stall_notified = true;
+            let channel = self.choice.as_ref().map_or("?", |c| c.login.as_str());
+            self.notify(format!(
+                "Mining looks stalled on {channel}: no new drop minute"
+            ));
+        } else if !stalled {
+            self.stall_notified = false;
+        }
         let snapshot = Snapshot {
             status,
             user: session.map(|s| s.login),
@@ -1004,6 +1078,7 @@ impl Miner {
             claims: self.store.claims(50),
             log: self.log.iter().cloned().collect(),
             refreshed_at: self.refreshed_at,
+            notifications: self.notify_config.status(),
         };
         self.snap_tx.send_replace(snapshot);
     }

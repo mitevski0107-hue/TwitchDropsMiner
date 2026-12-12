@@ -123,6 +123,14 @@ fn rig(server: &MockServer, logged_in: bool) -> Rig {
 }
 
 fn rig_with_session(server: &MockServer, saved: Option<Session>) -> Rig {
+    rig_full(server, saved, None)
+}
+
+fn rig_full(
+    server: &MockServer,
+    saved: Option<Session>,
+    notify: Option<tdm_runtime::notify::NotifyConfig>,
+) -> Rig {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = Store::open(dir.path()).expect("store");
     let mut settings = Settings::default();
@@ -130,6 +138,9 @@ fn rig_with_session(server: &MockServer, saved: Option<Session>) -> Rig {
     store.save_settings(&settings).expect("settings");
     if let Some(saved) = saved {
         store.save_session(&saved).expect("session");
+    }
+    if let Some(notify) = notify {
+        store.save_notify(&notify).expect("notify");
     }
     let endpoints = Endpoints {
         id: server.uri(),
@@ -140,6 +151,7 @@ fn rig_with_session(server: &MockServer, saved: Option<Session>) -> Rig {
     let mut twitch = Twitch::new(ProtocolConfig::builtin(), endpoints).expect("twitch");
     twitch.retry_delay = Duration::from_millis(1);
     let (miner, handle) = Miner::new(twitch, store.clone(), timing(), false);
+    let miner = miner.with_telegram_base(server.uri());
     Rig {
         handle,
         task: tokio::spawn(miner.run()),
@@ -553,6 +565,183 @@ async fn idle_scanning_is_slow_not_a_request_storm() {
     assert!(
         per_rescan <= 6,
         "a rescan with nothing to scan costs few requests, got ~{per_rescan}"
+    );
+    stop(rig).await;
+}
+
+#[tokio::test]
+async fn a_claim_sends_a_telegram_message() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/gql"))
+        .and(body_partial_json(json!({"operationName": "Inventory"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(inventory(
+            json!({"currentMinutesWatched":60,"dropInstanceID":"inst1","isClaimed":false}),
+        )))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    mount_world(
+        &server,
+        json!({"currentMinutesWatched":60,"dropInstanceID":"inst1","isClaimed":true}),
+    )
+    .await;
+    op(
+        &server,
+        "DropsPage_ClaimDropRewards",
+        json!({"data":{"claimDropRewards":{"status":"ELIGIBLE_FOR_ALL"}}}),
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path("/bot123:ABC/sendMessage"))
+        .and(body_partial_json(json!({"chat_id": "42"})))
+        .and(body_string_contains("Claimed"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let notify = tdm_runtime::notify::NotifyConfig {
+        telegram_token: Some("123:ABC".into()),
+        telegram_chat: Some("42".into()),
+        ..Default::default()
+    };
+    let mut rig = rig_full(&server, Some(session()), Some(notify));
+    let snap = until(&mut rig.handle, "claim and notification setting", |s| {
+        !s.claims.is_empty() && s.notifications.telegram
+    })
+    .await;
+    assert!(!snap.notifications.discord);
+    tokio::time::sleep(Duration::from_millis(500)).await; // the send is a background task
+    stop(rig).await; // expect(1) is checked when the server drops
+}
+
+#[tokio::test]
+async fn recovers_by_itself_after_twitch_errors() {
+    let server = MockServer::start().await;
+    // four 500s exhaust one GQL call's retries, so the first refresh fails
+    Mock::given(method("POST"))
+        .and(path("/gql"))
+        .and(body_partial_json(json!({"operationName": "Inventory"})))
+        .respond_with(ResponseTemplate::new(500))
+        .up_to_n_times(4)
+        .mount(&server)
+        .await;
+    mount_world(
+        &server,
+        json!({"currentMinutesWatched":30,"dropInstanceID":null,"isClaimed":false}),
+    )
+    .await;
+    Mock::given(method("HEAD"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let mut rig = rig(&server, true);
+    let failed = until(&mut rig.handle, "error shown", |s| {
+        matches!(s.status, Status::Error(_))
+    })
+    .await;
+    assert!(
+        failed.log.iter().any(|l| l.level == "error"),
+        "the failure is logged"
+    );
+    let ok = until(&mut rig.handle, "mining again", |s| {
+        s.status == Status::Mining
+    })
+    .await;
+    assert!(
+        ok.user.is_some(),
+        "still logged in: an outage must not log the user out"
+    );
+    stop(rig).await;
+}
+
+#[tokio::test]
+async fn switches_to_another_channel_when_the_first_goes_offline() {
+    let server = MockServer::start().await;
+    let campaign = |channels: Value| {
+        json!({"data":{"currentUser":{"inventory":{"dropCampaignsInProgress":[{
+        "id":"c1","name":"Two Channels","game":{"id":"1001","displayName":"Game One","slug":"game-one"},
+        "startAt":"2020-01-01T00:00:00Z","endAt":"2099-01-01T00:00:00Z","self":{"isAccountConnected":true},
+        "allow":{"isEnabled":true,"channels":channels},
+        "timeBasedDrops":[{"id":"d1","name":"Hat","startAt":"2020-01-01T00:00:00Z","endAt":"2099-01-01T00:00:00Z",
+            "requiredMinutesWatched":60,"benefitEdges":[],"self":{"currentMinutesWatched":5,"dropInstanceID":null,"isClaimed":false}}]}],
+        "gameEventDrops":[]}}}})
+    };
+    op(
+        &server,
+        "Inventory",
+        campaign(json!([{"id":"55","name":"streamer"},{"id":"56","name":"other"}])),
+    )
+    .await;
+    op(
+        &server,
+        "ViewerDropsDashboard",
+        json!({"data":{"currentUser":{"dropCampaigns":null}}}),
+    )
+    .await;
+    op(&server, "DirectoryPage_Game", json!({"data":{"game":null}})).await;
+    op(
+        &server,
+        "DropCurrentSessionContext",
+        json!({"data":{"currentUser":{"dropCurrentSession":null}}}),
+    )
+    .await;
+    for (login, id, viewers) in [("streamer", "55", 10), ("other", "56", 5)] {
+        Mock::given(method("POST")).and(path("/gql"))
+            .and(body_partial_json(json!({"operationName":"VideoPlayerStreamInfoOverlayChannel","variables":{"channel":login}})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data":{"user":{"id":id,"displayName":login,
+                "stream":{"id":"900","viewersCount":viewers,"game":{"id":"1001","displayName":"Game One"}},
+                "broadcastSettings":{"title":"x"}}}}))).mount(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/gql"))
+            .and(body_partial_json(
+                json!({"operationName":"PlaybackAccessToken","variables":{"login":login}}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"data":{"streamPlaybackAccessToken":{"value":"v","signature":"s"}}}),
+            ))
+            .mount(&server)
+            .await;
+    }
+    let addr = server.address();
+    // the better channel's playlist says it is offline; the other one works
+    Mock::given(method("GET"))
+        .and(path("/api/channel/hls/streamer.m3u8"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string(r#"[{"error":"transcode does not exist"}]"#),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/channel/hls/other.m3u8"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(format!("#EXTM3U\nhttp://{addr}/low.m3u8\n")),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/low.m3u8"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string(format!("#EXTM3U\nhttp://{addr}/seg1.ts\n")),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("HEAD"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+
+    let mut rig = rig(&server, true);
+    let snap = until(&mut rig.handle, "watching the second channel", |s| {
+        s.watching.as_ref().is_some_and(|w| w.channel == "other") && s.status == Status::Mining
+    })
+    .await;
+    assert!(
+        snap.log
+            .iter()
+            .any(|l| l.text.contains("streamer is not usable")),
+        "the first one was dropped, and said so"
     );
     stop(rig).await;
 }

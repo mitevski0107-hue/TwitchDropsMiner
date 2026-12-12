@@ -74,6 +74,11 @@ pub fn router(handle: MinerHandle, config: Config) -> Router {
         )
         .route("/api/settings", put(set_settings))
         .route("/api/client", put(set_client))
+        .route("/api/notifications", put(set_notifications))
+        .route(
+            "/api/notifications/test",
+            post(|s: State<Shared>| command(s, Command::TestNotification)),
+        )
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
 }
@@ -211,6 +216,18 @@ async fn set_settings(State(app): State<Shared>, Json(settings): Json<Settings>)
     command(State(app), Command::SetSettings(settings))
         .await
         .into_response()
+}
+
+async fn set_notifications(
+    State(app): State<Shared>,
+    Json(config): Json<tdm_runtime::notify::NotifyConfig>,
+) -> Response {
+    match config.validated() {
+        Ok(config) => command(State(app), Command::SetNotifications(config))
+            .await
+            .into_response(),
+        Err(why) => (StatusCode::BAD_REQUEST, why).into_response(),
+    }
 }
 
 #[derive(Deserialize)]

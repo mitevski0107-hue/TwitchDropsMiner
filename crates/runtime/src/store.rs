@@ -109,6 +109,21 @@ impl Store {
         }
     }
 
+    pub fn load_notify(&self) -> crate::notify::NotifyConfig {
+        read_json(&self.dir.join("notifications.json"))
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    pub fn save_notify(&self, config: &crate::notify::NotifyConfig) -> Result<(), RuntimeError> {
+        write_atomic(
+            &self.dir.join("notifications.json"),
+            &serde_json::to_vec_pretty(config)?,
+            true,
+        )
+    }
+
     /// A corrupt settings file is moved aside, not deleted, and defaults are used.
     pub fn load_settings(&self) -> Settings {
         let path = self.dir.join("settings.json");

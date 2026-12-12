@@ -215,3 +215,31 @@ fn constant_time_compare_and_host_parsing() {
             && !is_loopback_host("10.0.0.1:80")
     );
 }
+
+#[tokio::test]
+async fn notification_settings_are_validated_before_reaching_the_miner() {
+    let (app, mut rx, _tx) = rig(Config::default());
+    let put = |body: &str| {
+        Request::put("/api/notifications")
+            .header(header::HOST, "localhost")
+            .header("x-tdm", "1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_owned()))
+            .expect("req")
+    };
+    let bad = put(r#"{"discord_webhook":"https://evil.example/api/webhooks/1/a"}"#);
+    assert_eq!(
+        app.clone().oneshot(bad).await.expect("res").status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert!(rx.try_recv().is_err());
+    let good = put(r#"{"discord_webhook":"https://discord.com/api/webhooks/1/a"}"#);
+    assert_eq!(
+        app.oneshot(good).await.expect("res").status(),
+        StatusCode::ACCEPTED
+    );
+    assert!(matches!(
+        rx.recv().await,
+        Some(Command::SetNotifications(_))
+    ));
+}
