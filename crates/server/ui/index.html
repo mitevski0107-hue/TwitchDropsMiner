@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Twitch Drops Miner</title>
+<style>
+  :root { --bg:#f6f6f9; --card:#fff; --text:#18181b; --muted:#6b6b76; --line:#e3e3ea; --accent:#9146ff; --ok:#1a9d55; --warn:#d98a00; --bad:#d6334a; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0e0e10; --card:#18181b; --text:#efeff1; --muted:#9a9aa5; --line:#2e2e35; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 system-ui, sans-serif; }
+  header { display:flex; align-items:center; gap:12px; padding:12px 20px; background:var(--card); border-bottom:1px solid var(--line); position:sticky; top:0; z-index:2; }
+  header h1 { font-size:17px; margin:0; flex:1; }
+  main { max-width:1000px; margin:0 auto; padding:16px; display:grid; gap:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; }
+  .card h2 { margin:0 0 10px; font-size:14px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); }
+  .pill { padding:2px 10px; border-radius:99px; font-size:12px; font-weight:600; background:var(--line); color:var(--text); }
+  .pill.mining { background:var(--ok); color:#fff; } .pill.error { background:var(--bad); color:#fff; } .pill.need_login { background:var(--warn); color:#fff; }
+  button { font:inherit; padding:6px 14px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--text); cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:disabled { opacity:.5; cursor:default; }
+  .bar { height:8px; background:var(--line); border-radius:4px; overflow:hidden; } .bar > i { display:block; height:100%; background:var(--accent); }
+  .muted { color:var(--muted); } .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .code { font:700 28px/1 ui-monospace, monospace; letter-spacing:.15em; margin:8px 0; }
+  .game { margin-top:14px; font-weight:600; } .camp { margin:6px 0 0; padding-left:12px; border-left:3px solid var(--line); }
+  .drop { display:grid; grid-template-columns: 1fr 90px; gap:2px 10px; margin:6px 0; font-size:14px; }
+  .badge { font-size:11px; padding:1px 7px; border-radius:6px; background:var(--line); } .badge.bad { background:var(--bad); color:#fff; } .badge.ok { background:var(--ok); color:#fff; }
+  textarea, select, input[type=text] { width:100%; font:inherit; padding:6px 8px; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--text); }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:12px; } @media (max-width:640px) { .grid2 { grid-template-columns:1fr; } }
+  pre { margin:0; max-height:240px; overflow:auto; font:12px/1.5 ui-monospace, monospace; white-space:pre-wrap; }
+  .lvl-error { color:var(--bad); } .lvl-warn { color:var(--warn); }
+  table { width:100%; border-collapse:collapse; font-size:14px; } td, th { text-align:left; padding:4px 8px; border-bottom:1px solid var(--line); }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Twitch Drops Miner</h1>
+  <span id="user" class="muted"></span>
+  <span id="status" class="pill">…</span>
+  <button id="reload" title="Re-scan campaigns now">Reload</button>
+  <button id="logout">Log out</button>
+</header>
+<main>
+  <section class="card" id="loginCard" hidden>
+    <h2>Log in</h2>
+    <div id="loginIdle">
+      <p>Twitch shows you a short code; you type it on twitch.tv. No password goes through this app.</p>
+      <div class="row">
+        <button class="primary" id="startLogin">Log in with Twitch</button>
+        <label class="muted">Client
+          <select id="client"><option value="smartbox">Smart TV</option><option value="android_app">Android app</option><option value="web">Web</option></select>
+        </label>
+      </div>
+      <p class="muted" id="loginError"></p>
+    </div>
+    <div id="loginCode" hidden>
+      <p>Open <a id="loginUrl" target="_blank" rel="noopener noreferrer"></a> and enter:</p>
+      <div class="code" id="codeText"></div>
+      <button id="cancelLogin">Cancel</button>
+    </div>
+  </section>
+
+  <section class="card" id="nowCard">
+    <h2>Now</h2>
+    <div id="now"></div>
+    <p class="muted" id="reason"></p>
+  </section>
+
+  <section class="card">
+    <h2>Campaigns <input type="text" id="filter" placeholder="filter by game or campaign" style="width:260px;float:right"></h2>
+    <div id="campaigns" class="muted">Nothing loaded yet.</div>
+  </section>
+
+  <section class="card">
+    <h2>Settings</h2>
+    <div class="grid2">
+      <label>Priority list (one game per line, best first)<textarea id="priority" rows="6"></textarea></label>
+      <label>Exclude list (never mined)<textarea id="exclude" rows="6"></textarea></label>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <label>Games outside the priority list
+        <select id="mode"><option value="priority_only">Don't mine them</option><option value="ending_soonest">Mine, ending soonest first</option><option value="low_availability_first">Mine, rarest first</option></select>
+      </label>
+      <label><input type="checkbox" id="unlinked"> Also mine games my account is not linked to</label>
+      <button class="primary" id="save">Save</button><span id="saved" class="muted"></span>
+    </div>
+  </section>
+
+  <div class="grid2">
+    <section class="card"><h2>Claimed</h2><div id="claims" class="muted">No claims yet.</div></section>
+    <section class="card"><h2>Log</h2><pre id="log"></pre></section>
+  </div>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const h = (tag, props = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) { if (k === "class") el.className = v; else if (k === "style") el.style.cssText = v; else el[k] = v; }
+  for (const kid of kids) el.append(kid);
+  return el;
+};
+const post = (url, body) => fetch(url, { method: url === "/api/settings" || url === "/api/client" ? "PUT" : "POST", headers: { "x-tdm": "1", "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+let snap = null, formDirty = false;
+
+function bar(done, total) { const p = total ? Math.min(100, Math.round(done / total * 100)) : 0; return h("div", { class: "bar" }, h("i", { style: `width:${p}%` })); }
+function ends(iso) { const ms = new Date(iso) - Date.now(); if (ms < 0) return "ended"; const d = Math.floor(ms / 864e5); return d >= 1 ? `${d}d left` : `${Math.max(1, Math.round(ms / 36e5))}h left`; }
+
+function render(s) {
+  snap = s;
+  const st = s.status.state;
+  $("status").textContent = st.replace("_", " ");
+  $("status").className = "pill " + st;
+  $("user").textContent = s.user ? "@" + s.user : "";
+  $("logout").hidden = !s.user;
+  $("reload").disabled = st === "need_login";
+  $("loginCard").hidden = st !== "need_login";
+  $("loginCode").hidden = !s.login;
+  $("loginIdle").hidden = !!s.login;
+  if (s.login) { $("codeText").textContent = s.login.user_code; $("loginUrl").textContent = s.login.url; $("loginUrl").href = /^https:\/\//.test(s.login.url) ? s.login.url : "#"; }
+  $("loginError").textContent = st === "error" ? s.status.message : "";
+
+  const now = $("now"); now.replaceChildren();
+  if (s.watching) {
+    const w = s.watching;
+    now.append(h("div", { class: "row" }, h("b", {}, w.channel), h("span", { class: "muted" }, `${w.game} · ${w.campaign}`), s.stalled ? h("span", { class: "badge bad" }, "stalled") : ""),
+      h("div", { style: "margin:8px 0 4px" }, `${w.drop_name}: ${w.minutes} / ${w.required_minutes} min`), bar(w.minutes, w.required_minutes));
+  } else now.append(h("span", { class: "muted" }, "Not watching anything."));
+  $("reason").textContent = s.reason;
+  if (st === "error") $("reason").textContent = s.status.message;
+
+  renderCampaigns();
+  $("claims").replaceChildren(s.claims.length ? h("table", {}, ...s.claims.map(c => h("tr", {}, h("td", {}, new Date(c.at).toLocaleString()), h("td", {}, c.drop_name), h("td", { class: "muted" }, c.game)))) : "No claims yet.");
+  $("log").replaceChildren(...[...s.log].reverse().map(l => h("div", { class: "lvl-" + l.level }, `${new Date(l.at).toLocaleTimeString()}  ${l.text}`)));
+  if (!formDirty) fillSettings(s.settings);
+}
+
+function renderCampaigns() {
+  if (!snap) return;
+  const q = $("filter").value.trim().toLowerCase();
+  const by = new Map();
+  for (const c of snap.campaigns) {
+    if (q && !(c.game.name + " " + c.name).toLowerCase().includes(q)) continue;
+    if (!by.has(c.game.name)) by.set(c.game.name, []);
+    by.get(c.game.name).push(c);
+  }
+  const box = $("campaigns"); box.replaceChildren();
+  if (!by.size) { box.append(snap.campaigns.length ? "No match." : "Nothing loaded yet."); return; }
+  for (const [game, list] of [...by].sort((a, b) => a[0].localeCompare(b[0]))) {
+    box.append(h("div", { class: "game" }, game));
+    for (const c of list) {
+      const camp = h("div", { class: "camp" }, h("div", { class: "row" }, c.name, h("span", { class: "muted" }, ends(c.ends_at)),
+        c.linked ? h("span", { class: "badge ok" }, "linked") : h("span", { class: "badge bad" }, "not linked"),
+        c.channels.length ? h("span", { class: "badge" }, `${c.channels.length} channel${c.channels.length > 1 ? "s" : ""}`) : ""));
+      for (const d of c.drops) {
+        camp.append(h("div", { class: "drop" }, h("span", {}, d.name + (d.is_claimed ? " ✓" : "")), h("span", { class: "muted" }, d.is_claimed ? "claimed" : `${d.current_minutes}/${d.required_minutes}`), bar(d.is_claimed ? 1 : d.current_minutes, d.is_claimed ? 1 : d.required_minutes)));
+      }
+      box.append(camp);
+    }
+  }
+}
+
+function fillSettings(st) {
+  $("priority").value = st.priority.join("\n");
+  $("exclude").value = [...st.exclude].join("\n");
+  $("mode").value = st.mode;
+  $("unlinked").checked = st.mine_unlinked;
+}
+const lines = (id) => $(id).value.split("\n").map(x => x.trim()).filter(Boolean);
+for (const id of ["priority", "exclude", "mode", "unlinked"]) $(id).addEventListener("input", () => { formDirty = true; $("saved").textContent = ""; });
+$("filter").addEventListener("input", renderCampaigns);
+$("save").onclick = async () => {
+  const res = await post("/api/settings", { priority: lines("priority"), exclude: lines("exclude"), mode: $("mode").value, mine_unlinked: $("unlinked").checked });
+  if (res.ok) { formDirty = false; $("saved").textContent = "Saved."; } else $("saved").textContent = "Not saved: " + await res.text();
+};
+$("reload").onclick = () => post("/api/reload");
+$("logout").onclick = () => { if (confirm("Log out of Twitch?")) post("/api/logout"); };
+$("startLogin").onclick = async () => { await post("/api/client", { kind: $("client").value }); setTimeout(() => post("/api/login"), 300); };
+$("cancelLogin").onclick = () => post("/api/login/cancel");
+
+function connect() {
+  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/events");
+  ws.onmessage = (e) => render(JSON.parse(e.data));
+  ws.onclose = () => setTimeout(connect, 2000);
+}
+fetch("/api/state").then(r => r.json()).then(render).catch(() => {});
+connect();
+</script>
+</body>
+</html>

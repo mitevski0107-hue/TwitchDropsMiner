@@ -1,0 +1,16 @@
+[package]
+name = "tdm-engine"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono = "0.4.46"
+serde = { version = "1.0.230", features = ["derive"] }
+tdm-protocol = { version = "0.1.0", path = "../protocol" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+proptest = "1.12.0"

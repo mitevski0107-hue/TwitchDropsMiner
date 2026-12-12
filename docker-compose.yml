@@ -1,0 +1,12 @@
+services:
+  tdm:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"   # change the left side only if you also set a password
+    environment:
+      TDM_PASSWORD: "${TDM_PASSWORD:?set TDM_PASSWORD in your environment}"
+    volumes:
+      - tdm-data:/data
+volumes:
+  tdm-data:

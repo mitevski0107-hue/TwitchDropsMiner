@@ -1,0 +1,24 @@
+[package]
+name = "tdm-server"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+axum = { version = "0.8.9", features = ["ws"] }
+base64 = "0.23.1"
+futures-util = "0.3.34"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tdm-engine = { version = "0.1.0", path = "../engine" }
+tdm-protocol = { version = "0.1.0", path = "../protocol" }
+tdm-runtime = { version = "0.1.0", path = "../runtime" }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+tracing = "0.1.44"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+http-body-util = "0.1.5"
+tower = { version = "0.5.3", features = ["util"] }

@@ -1,0 +1,24 @@
+{"data":{"currentUser":{"inventory":{
+ "dropCampaignsInProgress":[{
+  "id":"c1","name":"Spring Drops","status":"ACTIVE",
+  "game":{"id":"1001","displayName":"Game One","slug":"game-one"},
+  "startAt":"2026-12-01T00:00:00Z","endAt":"2026-12-31T00:00:00Z",
+  "accountLinkURL":"https://example.invalid/link",
+  "self":{"isAccountConnected":true},
+  "allow":{"isEnabled":true,"channels":[{"id":"55","name":"streamer","displayName":"Streamer"}]},
+  "timeBasedDrops":[
+   {"id":"d1","name":"Hat","startAt":"2026-12-01T00:00:00Z","endAt":"2026-12-31T00:00:00Z",
+    "requiredMinutesWatched":60,
+    "benefitEdges":[{"benefit":{"id":"b1","name":"Hat","distributionType":"DIRECT_ENTITLEMENT","imageAssetURL":"https://example.invalid/hat.png"}}],
+    "self":{"currentMinutesWatched":30,"dropInstanceID":null,"isClaimed":false},
+    "preconditionDrops":null},
+   {"id":"d2","name":"Cape","startAt":"2026-12-01T00:00:00Z","endAt":"2026-12-31T00:00:00Z",
+    "requiredMinutesWatched":120,
+    "benefitEdges":[{"benefit":{"id":"b2","name":"Cape","distributionType":"DIRECT_ENTITLEMENT","imageAssetURL":null}}],
+    "self":{"currentMinutesWatched":120,"dropInstanceID":"inst9","isClaimed":false},
+    "preconditionDrops":[{"id":"d1"}]}
+  ]},
+  {"id":"nogame","name":"Broken","game":null,"endAt":"2026-12-31T00:00:00Z","timeBasedDrops":[]}
+ ],
+ "gameEventDrops":[{"id":"b9","lastAwardedAt":"2026-11-20T10:00:00Z"}]
+}}}}

@@ -1,0 +1,107 @@
+{
+  "revision": 1,
+  "client_id": "ue6666qo983tsx6so1t0vnawi233wa",
+  "client_url": "https://android.tv.twitch.tv",
+  "user_agent": "Mozilla/5.0 (Linux; Android 7.1; Smart Box C1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",
+  "gql_url": "https://gql.twitch.tv/gql",
+  "operations": {
+    "AvailableDrops": {
+      "name": "DropsHighlightService_AvailableDrops",
+      "sha256": "782dad0f032942260171d2d80a654f88bdd0c5a9dddc392e9bc92218a0f42d20",
+      "variables": {}
+    },
+    "CampaignDetails": {
+      "name": "DropCampaignDetails",
+      "sha256": "039277bf98f3130929262cc7c6efd9c141ca3749cb6dca442fc8ead9a53f77c1",
+      "variables": {}
+    },
+    "Campaigns": {
+      "name": "ViewerDropsDashboard",
+      "sha256": "c16bb890cc8ce7647a96ee69cd313d423a378a3dedadf630a1017cde18975feb",
+      "variables": {
+        "fetchRewardCampaigns": false
+      }
+    },
+    "ClaimDrop": {
+      "name": "DropsPage_ClaimDropRewards",
+      "sha256": "a455deea71bdc9015b78eb49f4acfbce8baa7ccbedd28e549bb025bd0f751930",
+      "variables": {}
+    },
+    "CurrentDrop": {
+      "name": "DropCurrentSessionContext",
+      "sha256": "4d06b702d25d652afb9ef835d2a550031f1cf762b193523a92166f40ea3d142b",
+      "variables": {
+        "channelLogin": ""
+      }
+    },
+    "GameDirectory": {
+      "name": "DirectoryPage_Game",
+      "sha256": "86bcceb4e8b1a51256ff8eed8bd8aae4acacf80d737efe904f84f3aeadf8cafd",
+      "variables": {
+        "imageWidth": 50,
+        "includeCostreaming": false,
+        "limit": 30,
+        "options": {
+          "broadcasterLanguages": [],
+          "freeformTags": null,
+          "includeRestricted": [
+            "SUB_ONLY_LIVE"
+          ],
+          "recommendationsContext": {
+            "platform": "web"
+          },
+          "requestID": "JIRA-VXP-2397",
+          "sort": "RELEVANCE",
+          "systemFilters": [],
+          "tags": []
+        },
+        "sortTypeIsRecency": false
+      }
+    },
+    "GetStreamInfo": {
+      "name": "VideoPlayerStreamInfoOverlayChannel",
+      "sha256": "198492e0857f6aedead9665c81c5a06d67b25b58034649687124083ff288597d",
+      "variables": {}
+    },
+    "Inventory": {
+      "name": "Inventory",
+      "sha256": "8337eb8541b314040b0edde0c09c5c7a2783ba1960aa9edfbf3bac16d0fec404",
+      "variables": {
+        "fetchRewardCampaigns": false
+      }
+    },
+    "PlaybackAccessToken": {
+      "name": "PlaybackAccessToken",
+      "sha256": "ed230aa1e33e07eebb8928504583da78a5173989fadfb1ac94be06a04f3cdbe9",
+      "variables": {
+        "isLive": true,
+        "isVod": false,
+        "platform": "web",
+        "playerType": "site",
+        "vodID": ""
+      }
+    },
+    "SlugRedirect": {
+      "name": "DirectoryGameRedirect",
+      "sha256": "1f0300090caceec51f33c5e20647aceff9017f740f223c3c532ba6fa59f6b6cc",
+      "variables": {}
+    }
+  },
+  "clients": {
+    "android_app": {
+      "client_id": "kd1unb4b3q4t58fwlpcbzcbnm76a8fp",
+      "client_url": "https://www.twitch.tv",
+      "user_agent": "Dalvik/2.1.0 (Linux; U; Android 16; SM-S911B Build/TP1A.220624.014) tv.twitch.android.app/31.8.0/3108006"
+    },
+    "smartbox": {
+      "client_id": "ue6666qo983tsx6so1t0vnawi233wa",
+      "client_url": "https://android.tv.twitch.tv",
+      "user_agent": "Mozilla/5.0 (Linux; Android 7.1; Smart Box C1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+    },
+    "web": {
+      "client_id": "kimne78kx3ncx6brgo4mv6wki5h1ko",
+      "client_url": "https://www.twitch.tv",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{"data":{"game":{"streams":{"edges":[
+ {"node":{"id":"900","title":"live!","viewersCount":120,
+  "broadcaster":{"id":"55","login":"streamer","displayName":"Streamer"},
+  "game":{"id":"1001","displayName":"Game One","slug":"game-one"}}},
+ {"node":{"id":"901","title":"ghost","viewersCount":1,"broadcaster":null,"game":null}}
+]}}}}

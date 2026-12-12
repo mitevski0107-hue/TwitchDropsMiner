@@ -1,0 +1,6 @@
+{"data":{"channel":{"viewerDropCampaigns":[{
+  "id":"c2","name":"Channel-only","game":{"id":1002,"name":"Game Two"},
+  "endAt":"2026-12-20T00:00:00Z",
+  "timeBasedDrops":[{"id":"d5","name":"Pin","startAt":"2026-12-05T00:00:00Z","endAt":"2026-12-20T00:00:00Z",
+   "requiredMinutesWatched":30,"benefitEdges":[{"benefit":{"id":"b5","name":"Pin","imageAssetURL":null}}]}]
+}]}}}
